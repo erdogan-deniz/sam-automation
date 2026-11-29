@@ -20,6 +20,7 @@ from app.steam.steam_api import (
     BASE_URL,
     _api_get,
     _RateLimitError,
+    _TransientNetworkError,
     fetch_owned_games,
 )
 from app.wishlist.content import ALL_TYPES, CONTENT_TYPES, label
@@ -33,6 +34,7 @@ _ITEMS_BATCH = 200
 _ITEMS_PROGRESS_EVERY = 100  # пачек между строками прогресса в логе
 # 429, не пережитый ретраем _api_get: пауза и повтор пачки. Живой прогон
 # 19.10.2026 (760 пачек) ловил 429 сотню раз, до 2-й попытки из 3.
+# Так же с сетевым сбоем: 17.11 и 29.11.2026 он ронял проверку на середине.
 _ITEMS_COOLDOWN = 30.0
 _ITEMS_COOLDOWNS = 3
 
@@ -102,13 +104,15 @@ def discover_universe(
 
 
 def _get_items(url: str) -> dict:
-    """_api_get с паузой _ITEMS_COOLDOWN, если 429 пережил его ретраи."""
+    """_api_get с паузой _ITEMS_COOLDOWN, если 429 или сетевой сбой пережил
+    его ретраи."""
     for cooldown in range(_ITEMS_COOLDOWNS):
         try:
             return _api_get(url)
-        except _RateLimitError:
+        except (_RateLimitError, _TransientNetworkError) as e:
             log.warning(
-                "Steam GetItems: 429 не проходит — пауза %.0fс (%d/%d)",
+                "Steam GetItems: %s не проходит — пауза %.0fс (%d/%d)",
+                "429" if isinstance(e, _RateLimitError) else "сетевой сбой",
                 _ITEMS_COOLDOWN,
                 cooldown + 1,
                 _ITEMS_COOLDOWNS,

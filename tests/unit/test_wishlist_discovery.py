@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.steam.steam_api import _TransientNetworkError
 from app.wishlist import discovery
 
 _REAL_FETCH_STORE_FLAGS = discovery.fetch_store_flags
@@ -296,6 +297,38 @@ def test_fetch_store_flags_cools_down_after_rate_limit(monkeypatch) -> None:
 
     assert _REAL_FETCH_STORE_FLAGS([1]).free == {1}
     assert sleeps == [discovery._ITEMS_COOLDOWN]
+
+
+def test_fetch_store_flags_cools_down_after_network_error(monkeypatch) -> None:
+    # Живой прогон 29.11.2026: сетевой сбой пережил ретраи _api_get (паузы по
+    # 2 с) на 60-й тысяче из 93 583 и уронил весь discover.
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def flaky(url: str) -> dict:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _TransientNetworkError("WinError 10054")
+        return {"response": {"store_items": [{"appid": 1, "is_free": True}]}}
+
+    monkeypatch.setattr(discovery, "_api_get", flaky)
+    monkeypatch.setattr(discovery.time, "sleep", sleeps.append)
+
+    assert _REAL_FETCH_STORE_FLAGS([1]).free == {1}
+    assert sleeps == [discovery._ITEMS_COOLDOWN]
+
+
+def test_fetch_store_flags_gives_up_on_dead_network(monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    def always_down(url: str) -> dict:
+        raise _TransientNetworkError("WinError 10054")
+
+    monkeypatch.setattr(discovery, "_api_get", always_down)
+    monkeypatch.setattr(discovery.time, "sleep", sleeps.append)
+    with pytest.raises(_TransientNetworkError):
+        _REAL_FETCH_STORE_FLAGS([1])
+    assert sleeps == [discovery._ITEMS_COOLDOWN] * discovery._ITEMS_COOLDOWNS
 
 
 def test_fetch_store_flags_gives_up_after_cooldowns(monkeypatch) -> None:
