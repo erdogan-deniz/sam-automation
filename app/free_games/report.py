@@ -26,6 +26,7 @@ def report_result(
     session_dead: bool = False,
     stalled: bool = False,
     no_grant: bool = False,
+    rate_limited: bool = False,
     deferred: int = 0,
     cfg: Any,
 ) -> None:
@@ -47,6 +48,8 @@ def report_result(
         head, ok = "прервано: сессия Steam умерла", False
     elif stalled:
         head, ok = "прервано: Steam не отвечает", False
+    elif rate_limited:
+        head, ok = "прервано: Steam просит реже", False
     elif no_grant:
         head, ok = "прервано: Steam перестал выдавать", False
     elif refused or error or deferred:

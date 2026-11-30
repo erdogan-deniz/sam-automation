@@ -524,7 +524,7 @@ def test_run_add_stop_reasons_reach_report(
         orch,
         "add",
         lambda **_k: orch.licenses.AddResult(
-            deferred=[1, 2], stalled=True, no_grant=True
+            deferred=[1, 2], stalled=True, no_grant=True, rate_limited=True
         ),
     )
 
@@ -542,6 +542,7 @@ def test_run_add_stop_reasons_reach_report(
 
     assert captured["stalled"] is True
     assert captured["no_grant"] is True
+    assert captured["rate_limited"] is True
     assert captured["deferred"] == 2
 
 

@@ -202,6 +202,7 @@ def run(
             session_dead=result.session_dead,
             stalled=result.stalled,
             no_grant=result.no_grant,
+            rate_limited=result.rate_limited,
             deferred=len(result.deferred),
             cfg=cfg,
         )
