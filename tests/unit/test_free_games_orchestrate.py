@@ -496,6 +496,36 @@ def test_run_add_discover_exception_reports_error_without_calling_add(
     assert captured["added"] == 0
 
 
+def test_run_add_stop_reasons_reach_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(orch, "discover", lambda **_k: [1, 2])
+    monkeypatch.setattr(
+        orch,
+        "add",
+        lambda **_k: orch.licenses.AddResult(
+            deferred=[1, 2], stalled=True, no_grant=True
+        ),
+    )
+
+    captured = {}
+    monkeypatch.setattr(
+        orch.report, "report_result", lambda **kw: captured.update(kw)
+    )
+
+    orch.run(
+        do_add=True,
+        list_only=False,
+        limit=None,
+        cfg=SimpleNamespace(),
+    )
+
+    assert captured["stalled"] is True
+    assert captured["no_grant"] is True
+    assert captured["deferred"] == 2
+
+
 # ── report.report_result переживает BaseException (аудит 2026-08-10) ───────
 # Найдено формальным аудитом: голый top-level report.report_result(...) не
 # обёрнут в try/except — третий Ctrl+C (BaseException) ровно на этапе отчёта

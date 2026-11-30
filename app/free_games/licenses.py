@@ -33,8 +33,15 @@ app.steam.steam_cm.cm_session().
   всё остальное           — granted_appids авторитетен независимо от
                              точного eresult (напр. DuplicateRequest на
                              частично уже выданном батче всё равно granted'ит
-                             новые): appid из батча, которого нет в granted,
-                             считается refused.
+                             новые). Steam идёт по пачке по порядку и на
+                             лимите обрывает её с тем же OK, поэтому refused —
+                             только невыданный, ПОСЛЕ которого в пачке что-то
+                             выдали. Хвост за последним выданным и пачка без
+                             выдач — deferred: в state не пишутся, следующий
+                             прогон попросит снова. Живьём 30.11.2026: после
+                             RateLimitExceeded 8 ответов из 8 выдали только
+                             первый appid, остальные 19 уходили в refused.txt.
+                             10 таких пустых ответов подряд — стоп (no_grant).
   исключение при вызове   — error (appid из батча, транзиент — восстановим
                              --retry-errors).
 """
@@ -76,6 +83,7 @@ _EMPTY_TRANSIENT = frozenset(
 _SPLIT_AFTER_TIMEOUTS = 2  # пачка > 1 appid делится пополам
 _SINGLE_GIVE_UP_TIMEOUTS = 3  # одиночный appid → error (--retry-errors)
 _STALL_ABORT_TIMEOUTS = 10  # подряд по всему прогону без ответа → стоп
+_NO_GRANT_ABORT = 10  # ответов подряд без единой выдачи → стоп
 
 
 @dataclass
@@ -85,9 +93,11 @@ class AddResult:
     added: list[int] = field(default_factory=list)
     refused: list[int] = field(default_factory=list)
     error: list[int] = field(default_factory=list)
+    deferred: list[int] = field(default_factory=list)  # не выданы и не отказаны
     hit_cap: bool = False
     session_dead: bool = False
     stalled: bool = False  # Steam не ответил на _STALL_ABORT_TIMEOUTS подряд
+    no_grant: bool = False  # _NO_GRANT_ABORT ответов подряд без выдачи
 
 
 @dataclass
@@ -95,18 +105,24 @@ class _BatchOutcome:
     added: list[int] = field(default_factory=list)
     refused: list[int] = field(default_factory=list)
     error: list[int] = field(default_factory=list)
+    deferred: list[int] = field(default_factory=list)
     hit_cap: bool = False
     session_dead: bool = False
     stalled: bool = False
+    no_grant: bool = False
 
     @property
     def stop(self) -> bool:
-        return self.hit_cap or self.session_dead or self.stalled
+        return (
+            self.hit_cap or self.session_dead or self.stalled or self.no_grant
+        )
 
     def merge(self, other: _BatchOutcome) -> None:
         self.added += other.added
         self.refused += other.refused
         self.error += other.error
+        self.deferred += other.deferred
+        self.no_grant |= other.no_grant
         self.hit_cap |= other.hit_cap
         self.session_dead |= other.session_dead
         self.stalled |= other.stalled
@@ -155,10 +171,13 @@ class _LateGrants:
 
 
 class _Run:
-    """Счётчик Timeout подряд по всему прогону (сбрасывается любым ответом)."""
+    """Счётчики подряд по всему прогону: silent — запросы без ответа
+    (сбрасывается любым ответом), barren — ответы без выдачи (сбрасывается
+    любой выдачей)."""
 
     def __init__(self) -> None:
         self.silent = 0
+        self.barren = 0
 
 
 def _is_silent(eresult: Any, granted_appids: Any) -> bool:
@@ -220,6 +239,7 @@ def _request_batch_with_backoff(
             if got:
                 log.info("Steam CM: поздний ответ — выдано %s", got)
                 out.added += got
+                run.barren = 0
                 batch = [a for a in batch if a not in got]
                 if not batch:
                     return out
@@ -259,16 +279,38 @@ def _request_batch_with_backoff(
 
         run.silent = 0
         granted = {int(a) for a in granted_appids} | set(late.take(batch))
-        refused = [a for a in batch if a not in granted]
-        if refused:
-            log.info(
-                "Steam CM: отказано в лицензии (%s): %s",
-                getattr(eresult, "name", eresult),
-                refused,
+        _settle(batch, granted, eresult, out)
+        run.barren = 0 if granted.intersection(batch) else run.barren + 1
+        if run.barren >= _NO_GRANT_ABORT:
+            log.error(
+                "Steam CM: %d ответов подряд без выдачи — стоп", run.barren
             )
-        out.added += sorted(a for a in granted if a in batch)
-        out.refused += refused
+            out.no_grant = True
         return out
+
+
+def _settle(
+    batch: list[int], granted: set[int], eresult: Any, out: _BatchOutcome
+) -> None:
+    """Раскладывает пачку по ответу: added / refused / deferred."""
+    last = max((i for i, a in enumerate(batch) if a in granted), default=-1)
+    refused = [a for a in batch[: last + 1] if a not in granted]
+    deferred = [a for a in batch[last + 1 :] if a not in granted]
+    if refused:
+        log.info(
+            "Steam CM: отказано в лицензии (%s): %s",
+            getattr(eresult, "name", eresult),
+            refused,
+        )
+    if deferred:
+        log.info(
+            "Steam CM: не выдано и не отказано (%s) — отложено %d",
+            getattr(eresult, "name", eresult),
+            len(deferred),
+        )
+    out.added += sorted(a for a in granted if a in batch)
+    out.refused += refused
+    out.deferred += deferred
 
 
 def add_licenses(
@@ -284,12 +326,14 @@ def add_licenses(
     hit_cap=True, оставшиеся батчи НЕ запрашиваются) и при обнаруженной
     мёртвой CM-сессии (session_dead=True, тот же немедленный стоп — см.
     _request_batch_with_backoff), и когда Steam молчит
-    _STALL_ABORT_TIMEOUTS запросов подряд (stalled=True). RateLimitExceeded
+    _STALL_ABORT_TIMEOUTS запросов подряд (stalled=True) или отвечает без
+    выдачи _NO_GRANT_ABORT раз подряд (no_grant=True). RateLimitExceeded
     на ЖИВОЙ сессии — ретрай каждые 30с без ограничения по числу попыток;
     Timeout — ограниченно, с делением пачки и сбором поздних ответов
-    (см. docstring модуля). Прочие неуспехи — refused (appid из батча, которого нет
-    в granted_appids). Исключение при вызове — error (appid из батча,
-    транзиент — восстановим --retry-errors).
+    (см. docstring модуля). Прочие ответы раскладывает _settle: refused —
+    лишь пропущенный перед выданным, остальное невыданное — deferred.
+    Исключение при вызове — error (appid из батча, транзиент — восстановим
+    --retry-errors).
 
     persist (опционально) вызывается СРАЗУ по каждому решённому appid батча
     ("added"/"refused"/"error"), ДО перехода к следующему батчу. Живая
@@ -338,6 +382,7 @@ def _add_batches(
         result.added.extend(outcome.added)
         result.refused.extend(outcome.refused)
         result.error.extend(outcome.error)
+        result.deferred.extend(outcome.deferred)
         if outcome.hit_cap:
             result.hit_cap = True
             log.warning(
@@ -359,6 +404,14 @@ def _add_batches(
             log.error(
                 "Steam CM: Steam не отвечает — стоп. Добавлено в этом "
                 "прогоне: %d",
+                len(result.added),
+            )
+            break
+        if outcome.no_grant:
+            result.no_grant = True
+            log.error(
+                "Steam CM: Steam перестал выдавать (вероятно, лимит) — стоп. "
+                "Добавлено в этом прогоне: %d",
                 len(result.added),
             )
             break

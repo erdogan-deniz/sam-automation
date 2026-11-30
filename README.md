@@ -311,6 +311,12 @@ and **Wishlist** (`data/games/ids/wishlist/`) share the same four-file layout:
 | `refused.txt` | Steam refused permanently (delisted, already owned, not free) — never retried |
 | `error.txt` | Transient failures; cleared and retried with `--retry-errors` |
 
+For free content and demos, Steam grants a batch in order and cuts it short at
+its license quota while still answering `OK`. An App ID counts as refused only
+when a later one in the same batch was granted; the rest are not recorded and
+are asked for again on the next run. The run stops after 10 answers in a row
+that grant nothing.
+
 The wishlist keeps candidates of each type selection apart, e.g.
 `candidates_games.txt` for `--games` or `candidates_games_software.txt`.
 

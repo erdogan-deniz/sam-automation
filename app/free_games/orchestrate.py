@@ -198,6 +198,8 @@ def run(
             hit_cap=result.hit_cap,
             session_dead=result.session_dead,
             stalled=result.stalled,
+            no_grant=result.no_grant,
+            deferred=len(result.deferred),
             cfg=cfg,
         )
     except BaseException:
