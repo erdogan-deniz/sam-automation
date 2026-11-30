@@ -134,3 +134,48 @@ def test_journal_appends_one_json_line_per_event(monkeypatch, tmp_path):
 def test_journal_write_failure_does_not_stop_the_run(monkeypatch, tmp_path):
     monkeypatch.setattr(journal, "JOURNAL_FILE", tmp_path)  # это папка
     journal.Journal("demos")("start", pending=1)
+
+
+def test_dead_session_does_not_report_zero_licenses(caplog):
+    # Живьём 30.11.2026: при обрыве библиотека очищает client.licenses, и
+    # прогон отчитался «было 14292, стало 0 (+-14292)».
+    events, record = _recorder()
+
+    class _Drops(_Client):
+        def request_free_license(self, app_ids):
+            if self._responses:
+                return super().request_free_license(app_ids)
+            self.licenses = {}
+            self.connected = False
+            return (EResult.Timeout, None, None)
+
+    client = _Drops([(EResult.OK, [1], [])])
+    with caplog.at_level("INFO", logger="sam_automation"):
+        licenses.add_licenses(client, [1, 2], batch_size=1, journal=record)
+
+    assert events[-1][1]["stop"] == "session_dead"
+    assert events[-1][1]["licenses"] == 2
+    assert "было 1, стало 2 (+1)" in caplog.text
+
+
+def test_logoff_reason_from_steam_is_recorded(caplog):
+    events, record = _recorder()
+
+    class _LoggedOff(_Client):
+        def request_free_license(self, app_ids):
+            body = type(
+                "B", (), {"eresult": int(EResult.LogonSessionReplaced)}
+            )()
+            msg = type("M", (), {"body": body})()
+            for cb in list(self._listeners.get(EMsg.ClientLoggedOff, [])):
+                cb(msg)
+            self.connected = False
+            return (EResult.Timeout, None, None)
+
+    client = _LoggedOff([])
+    licenses.add_licenses(client, [1], journal=record)
+
+    logoffs = [f for e, f in events if e == "logoff"]
+    assert logoffs == [{"result": "LogonSessionReplaced"}]
+    assert "LogonSessionReplaced" in caplog.text
+    assert client._listeners[EMsg.ClientLoggedOff] == []

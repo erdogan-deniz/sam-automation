@@ -9,6 +9,7 @@ data/license_journal.jsonl, одна строка JSON на событие. Не
             licenses. result="Timeout" — за 10с ответа не было
   response  каждый ответ сервера, в том числе поздний, который библиотека
             выбрасывает: result, granted, licenses
+  logoff    Steam сам завершил сессию: result — причина
   end       конец: stop, added, refused, deferred, error, licenses
 
 licenses — число лицензий аккаунта по CM в момент записи. Оно растёт и от тех
