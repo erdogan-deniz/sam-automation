@@ -106,3 +106,48 @@ def test_report_dry_run_marks_success_without_adding(monkeypatch):
     )
     assert "dry-run" in calls["toast"][1]
     assert "✅" in calls["tg"]
+
+
+def test_deferred_are_shown_and_not_ok(monkeypatch):
+    calls = _capture(monkeypatch)
+    report_mod.report_result(
+        status="ok",
+        added=1,
+        refused=0,
+        error=0,
+        hit_cap=False,
+        deferred=19,
+        cfg=_cfg(),
+    )
+    assert "отложено 19" in calls["toast"][1]
+    assert calls["tg"].startswith("⚠️")
+
+
+def test_no_grant_stop_is_not_ok(monkeypatch):
+    calls = _capture(monkeypatch)
+    report_mod.report_result(
+        status="ok",
+        added=0,
+        refused=0,
+        error=0,
+        hit_cap=False,
+        no_grant=True,
+        cfg=_cfg(),
+    )
+    assert "Steam перестал выдавать" in calls["toast"][1]
+    assert calls["tg"].startswith("⚠️")
+
+
+def test_stalled_run_is_not_ok(monkeypatch):
+    calls = _capture(monkeypatch)
+    report_mod.report_result(
+        status="ok",
+        added=0,
+        refused=0,
+        error=0,
+        hit_cap=False,
+        stalled=True,
+        cfg=_cfg(),
+    )
+    assert "Steam не отвечает" in calls["toast"][1]
+    assert calls["tg"].startswith("⚠️")

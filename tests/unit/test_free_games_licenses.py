@@ -34,11 +34,64 @@ def test_add_licenses_single_batch_all_granted():
     assert client.calls == [[1, 2, 3]]
 
 
-def test_add_licenses_partial_grant_rest_refused():
-    client = _FakeClient([(EResult.OK, [1], [])])
+def test_skipped_before_a_granted_one_is_refused():
+    # Steam идёт по пачке по порядку: раз следующий выдан, пропущенный
+    # перед ним рассмотрен и отклонён.
+    client = _FakeClient([(EResult.OK, [3], [])])
     result = licenses.add_licenses(client, [1, 2, 3], batch_size=50)
+    assert result.added == [3]
+    assert result.refused == [1, 2]
+    assert result.deferred == []
+
+
+# Живьём 30.11.2026: после RateLimitExceeded 8 ответов OK из 8 выдали только
+# первый appid пачки; остальные 19 уходили в refused.txt (295 демо).
+
+
+def test_tail_after_last_granted_is_deferred_not_refused():
+    client = _FakeClient([(EResult.OK, [1], [])])
+    persisted: list[tuple[int, str]] = []
+    result = licenses.add_licenses(
+        client,
+        [1, 2, 3],
+        batch_size=50,
+        persist=lambda a, o: persisted.append((a, o)),
+    )
     assert result.added == [1]
-    assert result.refused == [2, 3]
+    assert result.refused == []
+    assert result.deferred == [2, 3]
+    assert persisted == [(1, "added")]
+
+
+def test_ok_with_nothing_granted_refuses_nobody(monkeypatch):
+    monkeypatch.setattr(licenses.time, "sleep", lambda *_a: None)
+    client = _FakeClient([(EResult.OK, [], []), (EResult.OK, [3, 4], [])])
+    result = licenses.add_licenses(client, [1, 2, 3, 4], batch_size=2)
+    assert result.refused == []
+    assert result.deferred == [1, 2]
+    assert result.added == [3, 4]
+    assert result.no_grant is False
+
+
+def test_run_stops_when_steam_keeps_granting_nothing(monkeypatch):
+    monkeypatch.setattr(licenses.time, "sleep", lambda *_a: None)
+    client = _FakeClient([(EResult.OK, [], [])] * 100)
+    result = licenses.add_licenses(client, list(range(1, 101)), batch_size=2)
+    assert result.no_grant is True
+    assert len(client.calls) == licenses._NO_GRANT_ABORT
+    assert result.refused == []
+
+
+def test_any_grant_resets_the_no_grant_counter(monkeypatch):
+    monkeypatch.setattr(licenses.time, "sleep", lambda *_a: None)
+    empty = [(EResult.OK, [], [])] * (licenses._NO_GRANT_ABORT - 1)
+    responses = [*empty, (EResult.OK, [19], []), *empty]
+    client = _FakeClient(responses)
+    result = licenses.add_licenses(
+        client, list(range(1, len(responses) * 2 + 1)), batch_size=2
+    )
+    assert result.no_grant is False
+    assert len(client.calls) == len(responses)
 
 
 def test_add_licenses_multiple_batches(monkeypatch):
@@ -61,7 +114,7 @@ def test_add_licenses_multiple_batches(monkeypatch):
 
 def test_add_licenses_calls_persist_per_batch_incrementally(monkeypatch):
     monkeypatch.setattr(licenses.time, "sleep", lambda *_a: None)
-    client = _FakeClient([(EResult.OK, [1, 2], []), (EResult.OK, [3], [])])
+    client = _FakeClient([(EResult.OK, [1, 2], []), (EResult.OK, [4], [])])
     calls: list[tuple[int, str]] = []
     licenses.add_licenses(
         client,
@@ -72,8 +125,8 @@ def test_add_licenses_calls_persist_per_batch_incrementally(monkeypatch):
     assert calls == [
         (1, "added"),
         (2, "added"),
-        (3, "added"),
-        (4, "refused"),
+        (4, "added"),
+        (3, "refused"),
     ]
 
 
@@ -303,7 +356,8 @@ def test_late_grant_is_not_refused_on_retry(_no_time_sleep):
     )
     result = licenses.add_licenses(client, [1, 2, 3], batch_size=20)
     assert result.added == [1, 2]
-    assert result.refused == [3]
+    assert result.deferred == [3]
+    assert result.refused == []
     assert client.calls == [[1, 2, 3], [2, 3]]
 
 
@@ -318,7 +372,8 @@ def test_batch_is_split_after_two_timeouts(_no_time_sleep):
     )
     result = licenses.add_licenses(client, [1, 2, 3, 4], batch_size=20)
     assert result.added == [1, 2, 3]
-    assert result.refused == [4]
+    assert result.deferred == [4]
+    assert result.refused == []
     assert client.calls == [[1, 2, 3, 4], [1, 2, 3, 4], [1, 2], [3, 4]]
 
 
