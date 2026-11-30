@@ -191,6 +191,7 @@ from app.auth import (  # noqa: E402
 from app.cookies import get_web_cookies  # noqa: F401, E402
 
 from .packageinfo import expand_packages_to_apps  # noqa: E402
+from .packet_reader import fix_packet_reader  # noqa: E402
 
 
 def _cm_login(username: str, *, interactive: bool = True) -> Any:
@@ -230,6 +231,7 @@ def _cm_login(username: str, *, interactive: bool = True) -> Any:
         return None
 
     client = SteamClient()
+    fix_packet_reader(getattr(client, "connection", None))
     client.set_credential_location(str(_CRED_DIR))
     try:
         # Регистрируем слушатель ДО login — иначе race condition
