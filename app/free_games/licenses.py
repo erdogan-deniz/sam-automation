@@ -177,12 +177,17 @@ class _LateGrants:
         self._client = client
         self._journal = journal
         self.granted: set[int] = set()
-        self._emsg: Any = None
+        self._subscribed: list[tuple[Any, Callable[[Any], None]]] = []
         if hasattr(client, "on"):
             from steam.enums.emsg import EMsg
 
-            self._emsg = EMsg.ClientRequestFreeLicenseResponse
-            client.on(self._emsg, self._on_response)
+            self._subscribed = [
+                (EMsg.ClientRequestFreeLicenseResponse, self._on_response),
+                # Причину обрыва Steam сообщает только этим сообщением.
+                (EMsg.ClientLoggedOff, self._on_logoff),
+            ]
+            for emsg, handler in self._subscribed:
+                client.on(emsg, handler)
 
     def _on_response(self, msg: Any) -> None:
         body = getattr(msg, "body", None)
@@ -197,15 +202,23 @@ class _LateGrants:
             "response",
             result=code,
             granted=granted,
-            licenses=_license_count(self._client),
+            licenses=_license_count(self._client) or None,
         )
+
+    def _on_logoff(self, msg: Any) -> None:
+        from steam.enums import EResult
+
+        code = getattr(getattr(msg, "body", None), "eresult", None)
+        reason = None if code is None else _name(EResult(code))
+        log.warning("Steam CM: Steam завершил сессию (%s)", reason)
+        self._journal("logoff", result=reason)
 
     def take(self, batch: list[int]) -> list[int]:
         return [a for a in batch if a in self.granted]
 
     def close(self) -> None:
-        if self._emsg is not None:
-            self._client.remove_listener(self._emsg, self._on_response)
+        for emsg, handler in self._subscribed:
+            self._client.remove_listener(emsg, handler)
 
 
 class _Run:
@@ -266,7 +279,7 @@ def _request_batch_with_backoff(
             result=_name(eresult),
             granted=_ids(granted_appids),
             sec=round(time.monotonic() - started, 2),
-            licenses=_license_count(client),
+            licenses=_license_count(client) or None,
         )
 
         if eresult == eresult_cls.LimitExceeded:
@@ -434,7 +447,9 @@ def add_licenses(
         finished = True
     finally:
         late.close()
-        after = _license_count(client)
+        # При обрыве библиотека очищает client.licenses — берём последнее
+        # виденное.
+        after = max(_license_count(client), run.seen)
         log.info(
             "Steam CM: лицензий на аккаунте было %d, стало %d (+%d)",
             before,
