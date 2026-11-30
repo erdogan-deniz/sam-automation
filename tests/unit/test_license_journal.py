@@ -179,3 +179,10 @@ def test_logoff_reason_from_steam_is_recorded(caplog):
     assert logoffs == [{"result": "LogonSessionReplaced"}]
     assert "LogonSessionReplaced" in caplog.text
     assert client._listeners[EMsg.ClientLoggedOff] == []
+
+
+def test_end_names_the_rate_limit_stop():
+    events, record = _recorder()
+    client = _Client([(EResult.RateLimitExceeded, None, None)] * 2)
+    licenses.add_licenses(client, [1], journal=record)
+    assert events[-1][1]["stop"] == "rate_limited"

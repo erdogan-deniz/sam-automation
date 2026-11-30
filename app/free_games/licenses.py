@@ -18,9 +18,11 @@ app.steam.steam_cm.cm_session().
                              исходом потом реально появлялись owned — сервер
                              их всё равно обрабатывал, просто не уложился в
                              ответ.
-  RateLimitExceeded       — ретрай каждые 30с без ограничения по числу
-                             попыток (точный cooldown Steam нигде не
-                             документирован); Ctrl+C прерывает как обычно.
+  RateLimitExceeded       — один повтор через 30с; второй подряд (без
+                             ответа по существу между ними) — стоп
+                             (rate_limited). Живьём 01.12.2026: бесконечный
+                             повтор шёл, пока прогон не остановили вручную
+                             (по лицензии раз в ~3 минуты).
   Timeout / пустой ответ  — не отказ: сервер часто выдаёт лицензию позже.
   Busy, ServiceUnavailable   Поздний ответ ловит слушатель
                              ClientRequestFreeLicenseResponse (библиотека
@@ -70,14 +72,13 @@ log = logging.getLogger("sam_automation")
 # запасом (33x) от границы отказа, не гадание.
 BATCH_SIZE = 20
 
-# Живая находка: RateLimitExceeded под реальной нагрузкой держится штормом
-# МИНУТАМИ (наблюдалось ~4.5 минуты подряд); точное время cooldown нигде не
-# документировано. По формулировке Valve ("different from
-# k_EResultLimitExceeded which may be permanent") он ВСЕГДА временный —
-# ретраим каждые 30с без ограничения по числу попыток, пока не пройдёт или
-# пользователь не прервёт Ctrl+C. LimitExceeded (потолок лицензий, МОЖЕТ
-# быть перманентным) — отдельная стена, стоп немедленно.
+# По формулировке Valve ("different from k_EResultLimitExceeded which may be
+# permanent") RateLimitExceeded временный, но держится МИНУТАМИ, а точный
+# cooldown не документирован. Долбить CM всё это время нельзя (риск блокировки)
+# — после одного повтора прогон заканчивается, остаток попросит следующий.
+# LimitExceeded (потолок лицензий, МОЖЕТ быть перманентным) — стоп сразу.
 _TRANSIENT_RETRY_DELAY = 30.0
+_RATE_LIMIT_ABORT = 2  # RateLimitExceeded подряд → стоп
 _BATCH_PAUSE = 1.0  # пауза между батчами — не долбить CM без нужды
 
 # Timeout и пустой ответ «сервер занят» — ограниченно (живьём 21.10.2026:
@@ -103,6 +104,7 @@ class AddResult:
     session_dead: bool = False
     stalled: bool = False  # Steam не ответил на _STALL_ABORT_TIMEOUTS подряд
     no_grant: bool = False  # _NO_GRANT_ABORT ответов подряд без выдачи
+    rate_limited: bool = False  # Steam повторил «слишком часто»
 
 
 @dataclass
@@ -115,11 +117,16 @@ class _BatchOutcome:
     session_dead: bool = False
     stalled: bool = False
     no_grant: bool = False
+    rate_limited: bool = False
 
     @property
     def stop(self) -> bool:
         return (
-            self.hit_cap or self.session_dead or self.stalled or self.no_grant
+            self.hit_cap
+            or self.session_dead
+            or self.stalled
+            or self.no_grant
+            or self.rate_limited
         )
 
     def merge(self, other: _BatchOutcome) -> None:
@@ -128,6 +135,7 @@ class _BatchOutcome:
         self.error += other.error
         self.deferred += other.deferred
         self.no_grant |= other.no_grant
+        self.rate_limited |= other.rate_limited
         self.hit_cap |= other.hit_cap
         self.session_dead |= other.session_dead
         self.stalled |= other.stalled
@@ -224,11 +232,13 @@ class _LateGrants:
 class _Run:
     """Состояние прогона: silent — запросы подряд без ответа (сбрасывается
     любым ответом и ростом лицензий), barren — ответы подряд без выдачи
-    (сбрасывается любой выдачей), seen — сколько лицензий уже видели."""
+    (сбрасывается любой выдачей), limited — RateLimitExceeded подряд
+    (сбрасывается ответом по существу), seen — сколько лицензий уже видели."""
 
     def __init__(self, journal: Journal = _no_journal) -> None:
         self.silent = 0
         self.barren = 0
+        self.limited = 0
         self.seen = 0
         self.journal = journal
 
@@ -300,6 +310,17 @@ def _request_batch_with_backoff(
                 out.added += late.take(batch)
                 out.session_dead = True
                 return out
+            if rate_limited:
+                run.limited += 1
+                if run.limited >= _RATE_LIMIT_ABORT:
+                    got = late.take(batch)
+                    out.added += got
+                    log.error(
+                        "Steam CM: RateLimitExceeded %d раза подряд — стоп",
+                        run.limited,
+                    )
+                    out.rate_limited = True
+                    return out
             log.warning(
                 "Steam CM: %s — жду %.0fс и пробую снова",
                 getattr(eresult, "name", eresult),
@@ -360,7 +381,7 @@ def _request_batch_with_backoff(
                 return out
             continue
 
-        run.silent = 0
+        run.silent = run.limited = 0
         run.gain(client)
         granted = {int(a) for a in granted_appids} | set(late.take(batch))
         _settle(batch, granted, eresult, out)
@@ -412,8 +433,8 @@ def add_licenses(
     мёртвой CM-сессии (session_dead=True, тот же немедленный стоп — см.
     _request_batch_with_backoff), и когда Steam молчит
     _STALL_ABORT_TIMEOUTS запросов подряд (stalled=True) или отвечает без
-    выдачи _NO_GRANT_ABORT раз подряд (no_grant=True). RateLimitExceeded
-    на ЖИВОЙ сессии — ретрай каждые 30с без ограничения по числу попыток;
+    выдачи _NO_GRANT_ABORT раз подряд (no_grant=True), и на втором подряд
+    RateLimitExceeded (rate_limited=True; после первого — повтор через 30с).
     Timeout — ограниченно, с делением пачки и сбором поздних ответов
     (см. docstring модуля). Прочие ответы раскладывает _settle: refused —
     лишь пропущенный перед выданным, остальное невыданное — deferred.
@@ -427,10 +448,8 @@ def add_licenses(
     ("added"/"refused"/"error"), ДО перехода к следующему батчу. Живая
     находка (аудит 2026-08-10): AddResult копился в памяти и персистился
     ОДНИМ батчем ПОСЛЕ полного возврата этой функции — KeyboardInterrupt/
-    жёсткий килл во время многоминутного retry-шторма
-    (_TRANSIENT_RETRY_DELAY, без ограничения по числу попыток — наблюдался
-    шторм ~4.5 мин подряд) НАСОВСЕМ терял уже выданные Steam лицензии
-    предыдущих батчей. Тот же паттерн, что в
+    жёсткий килл во время многоминутных повторов НАСОВСЕМ терял уже
+    выданные Steam лицензии предыдущих батчей. Тот же паттерн, что в
     app.wishlist.wishlist_api.add_pending.
     """
     from steam.enums import EResult
@@ -469,7 +488,8 @@ def add_licenses(
 
 
 def _stop_reason(result: AddResult) -> str:
-    for reason in ("hit_cap", "session_dead", "stalled", "no_grant"):
+    reasons = ("hit_cap", "session_dead", "stalled", "no_grant")
+    for reason in (*reasons, "rate_limited"):
         if getattr(result, reason):
             return reason
     return "done"
@@ -529,6 +549,14 @@ def _add_batches(
             log.error(
                 "Steam CM: Steam перестал выдавать (вероятно, лимит) — стоп. "
                 "Добавлено в этом прогоне: %d",
+                len(result.added),
+            )
+            break
+        if outcome.rate_limited:
+            result.rate_limited = True
+            log.error(
+                "Steam CM: Steam просит реже — стоп. Добавлено в этом "
+                "прогоне: %d",
                 len(result.added),
             )
             break

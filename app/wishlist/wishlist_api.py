@@ -175,8 +175,7 @@ def remove_from_wishlist(appid: int, access_token: str) -> Classification:
 # быстро, отступаем ТОЛЬКО когда Steam реально сигналит rate_limit.
 _BACKOFF_SCHEDULE: tuple[float, ...] = (60.0, 120.0, 240.0, 300.0)
 # 5-й подряд rate_limit — стена; долбить дальше опасно (soft-ban ~6ч,
-# продлевается при долбёжке) — отличие от app/free_games/licenses.py, которая
-# ретраит RateLimitExceeded бесконечно (там единственная стена — license-cap).
+# продлевается при долбёжке).
 _WALL_STREAK = 5
 
 

@@ -168,3 +168,18 @@ def test_no_grant_stop_is_not_ok(monkeypatch):
     )
     assert "Steam перестал выдавать" in calls["toast"][1]
     assert calls["tg"].startswith("⚠️")
+
+
+def test_rate_limit_stop_is_not_ok(monkeypatch):
+    calls = _capture(monkeypatch)
+    report_mod.report_result(
+        status="ok",
+        added=13,
+        refused=0,
+        error=0,
+        hit_cap=False,
+        rate_limited=True,
+        cfg=_cfg(),
+    )
+    assert "Steam просит реже" in calls["toast"][1]
+    assert calls["tg"].startswith("⚠️")
