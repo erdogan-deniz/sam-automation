@@ -317,6 +317,11 @@ when a later one in the same batch was granted; the rest are not recorded and
 are asked for again on the next run. The run stops after 10 answers in a row
 that grant nothing.
 
+Both scripts append every request and every server response to
+`data/license_journal.jsonl` (one JSON object per line, with the account's
+license count at that moment). The file is not rotated and `--reset` keeps it;
+it is the raw data for measuring Steam's undocumented license rate limit.
+
 The wishlist keeps candidates of each type selection apart, e.g.
 `candidates_games.txt` for `--games` or `candidates_games_software.txt`.
 

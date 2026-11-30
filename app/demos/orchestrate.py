@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from app.demos import discovery, report, state
 from app.free_games import licenses
+from app.free_games.journal import Journal
 from app.logging_setup import SEPARATOR
 from app.steam.packageinfo import expand_packages_to_apps
 from app.steam.steam_cm import cm_session
@@ -108,7 +109,9 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
             for appid in pending:
                 state.mark_error(appid)
             return licenses.AddResult(error=list(pending))
-        result = licenses.add_licenses(client, pending, persist=_persist)
+        result = licenses.add_licenses(
+            client, pending, persist=_persist, journal=Journal("demos")
+        )
 
     for appid in result.added:
         state.mark_added(appid)
