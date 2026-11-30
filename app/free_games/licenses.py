@@ -30,6 +30,11 @@ app.steam.steam_cm.cm_session().
                              по всему прогону без единого ответа — стоп
                              (stalled). Живьём 21.10.2026 без этого: 47
                              Timeout подряд на первой пачке DLC, выдано 0.
+                             Молчание при растущем числе лицензий не
+                             считается: Steam выдаёт и без ответа (живьём
+                             30.11.2026: 10 Timeout, лицензий +7). Пачка не
+                             делится; когда прирост достиг её размера, она
+                             уходит в deferred.
   всё остальное           — granted_appids авторитетен независимо от
                              точного eresult (напр. DuplicateRequest на
                              частично уже выданном батче всё равно granted'ит
@@ -204,14 +209,22 @@ class _LateGrants:
 
 
 class _Run:
-    """Счётчики подряд по всему прогону: silent — запросы без ответа
-    (сбрасывается любым ответом), barren — ответы без выдачи (сбрасывается
-    любой выдачей)."""
+    """Состояние прогона: silent — запросы подряд без ответа (сбрасывается
+    любым ответом и ростом лицензий), barren — ответы подряд без выдачи
+    (сбрасывается любой выдачей), seen — сколько лицензий уже видели."""
 
     def __init__(self, journal: Journal = _no_journal) -> None:
         self.silent = 0
         self.barren = 0
+        self.seen = 0
         self.journal = journal
+
+    def gain(self, client: Any) -> int:
+        """На сколько выросло число лицензий с прошлой проверки."""
+        count = _license_count(client)
+        delta = max(count - self.seen, 0)
+        self.seen += delta
+        return delta
 
 
 def _is_silent(eresult: Any, granted_appids: Any) -> bool:
@@ -235,6 +248,7 @@ def _request_batch_with_backoff(
     run = run if run is not None else _Run()
     out = _BatchOutcome()
     silent = 0
+    unanswered_gain = 0  # лицензий прибавилось, пока по пачке не отвечали
     while True:
         started = time.monotonic()
         try:
@@ -287,9 +301,21 @@ def _request_batch_with_backoff(
                 batch = [a for a in batch if a not in got]
                 if not batch:
                     return out
+            gain = run.gain(client)
             if rate_limited:
                 run.silent = 0
                 continue
+            if gain:
+                silent = run.silent = run.barren = 0
+                unanswered_gain += gain
+                if unanswered_gain < len(batch):
+                    continue
+                log.info(
+                    "Steam CM: лицензий +%d без ответа — пачка отложена",
+                    unanswered_gain,
+                )
+                out.deferred += batch
+                return out
             silent += 1
             run.silent += 1
             if run.silent >= _STALL_ABORT_TIMEOUTS:
@@ -322,6 +348,7 @@ def _request_batch_with_backoff(
             continue
 
         run.silent = 0
+        run.gain(client)
         granted = {int(a) for a in granted_appids} | set(late.take(batch))
         _settle(batch, granted, eresult, out)
         run.barren = 0 if granted.intersection(batch) else run.barren + 1
@@ -399,13 +426,21 @@ def add_licenses(
     batches = _batches(appids, batch_size)
     late = _LateGrants(client, journal)
     run = _Run(journal)
-    journal("start", pending=len(appids), licenses=_license_count(client))
+    before = run.seen = _license_count(client)
+    journal("start", pending=len(appids), licenses=before)
     finished = False
     try:
         _add_batches(client, batches, EResult, late, run, result, persist)
         finished = True
     finally:
         late.close()
+        after = _license_count(client)
+        log.info(
+            "Steam CM: лицензий на аккаунте было %d, стало %d (+%d)",
+            before,
+            after,
+            after - before,
+        )
         journal(
             "end",
             stop=_stop_reason(result) if finished else "interrupted",
@@ -413,7 +448,7 @@ def add_licenses(
             refused=len(result.refused),
             deferred=len(result.deferred),
             error=len(result.error),
-            licenses=_license_count(client),
+            licenses=after,
         )
     return result
 
