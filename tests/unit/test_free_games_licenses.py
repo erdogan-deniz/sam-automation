@@ -412,3 +412,70 @@ def test_listener_is_removed_after_run(_no_time_sleep):
     client = _LiveClient([(EResult.OK, [1], [])])
     licenses.add_licenses(client, [1], batch_size=20)
     assert client._listeners[_RESPONSE_EMSG] == []
+
+
+# ── выдача без ответа (живьём 30.11.2026, B-29) ─────────────────────────────
+# 10 запросов подряд Timeout, а лицензий на аккаунте +7: прогон обрывался как
+# «Steam не отвечает», хотя выдача шла.
+
+
+class _SilentGranter(_LiveClient):
+    """Не отвечает, но первые `grants` запросов добавляют по лицензии."""
+
+    def __init__(self, grants: int, then: list[tuple] | None = None):
+        super().__init__([])
+        self._grants = grants
+        self._then = list(then or [])
+        self.licenses: dict = {0: object()}
+
+    def request_free_license(self, app_ids):
+        self.calls.append(list(app_ids))
+        if self._grants:
+            self._grants -= 1
+            self.licenses[len(self.licenses)] = object()
+        elif self._then:
+            return self._then.pop(0)
+        return (EResult.Timeout, None, None)
+
+
+def test_silence_with_growing_licenses_does_not_stop_or_split(_no_time_sleep):
+    ids = list(range(1, 21))
+    client = _SilentGranter(12, then=[(EResult.OK, ids, [])])
+    result = licenses.add_licenses(client, ids, batch_size=20)
+    assert result.stalled is False
+    assert result.added == ids
+    assert client.calls == [ids] * 13
+
+
+def test_batch_is_left_after_as_many_silent_grants_as_it_holds(
+    _no_time_sleep,
+):
+    # Какие именно выданы, без ответа не узнать: пачка откладывается, и
+    # прогон идёт дальше, а не просит уже полученное.
+    client = _SilentGranter(2, then=[(EResult.OK, [3, 4], [])])
+    result = licenses.add_licenses(client, [1, 2, 3, 4], batch_size=2)
+    assert client.calls == [[1, 2], [1, 2], [3, 4]]
+    assert result.deferred == [1, 2]
+    assert result.added == [3, 4]
+
+
+def test_single_appid_is_not_an_error_while_licenses_grow(_no_time_sleep):
+    client = _SilentGranter(1)
+    result = licenses.add_licenses(client, [7], batch_size=20)
+    assert result.error == []
+    assert result.deferred == [7]
+
+
+def test_silence_stops_the_run_once_licenses_stop_growing(_no_time_sleep):
+    client = _SilentGranter(5)
+    result = licenses.add_licenses(client, list(range(1, 41)), batch_size=20)
+    assert result.stalled is True
+    assert len(client.calls) == 5 + licenses._STALL_ABORT_TIMEOUTS
+    assert result.error == []
+
+
+def test_run_logs_how_many_licenses_were_gained(_no_time_sleep, caplog):
+    client = _SilentGranter(2)
+    with caplog.at_level("INFO", logger="sam_automation"):
+        licenses.add_licenses(client, [1, 2], batch_size=20)
+    assert "лицензий на аккаунте было 1, стало 3 (+2)" in caplog.text
