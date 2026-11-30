@@ -171,6 +171,25 @@ def test_add_cm_login_failed_marks_all_pending_as_error(
     assert state_mod.load_error_ids() == {1, 2}
 
 
+def test_add_passes_demos_journal_to_add_licenses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1])
+    monkeypatch.setattr(orch, "cm_session", _fake_cm_session(_FakeClient({})))
+    seen: dict = {}
+
+    def fake_add_licenses(client, appids, **kw):
+        seen.update(kw)
+        return orch.licenses.AddResult()
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", fake_add_licenses)
+
+    orch.add()
+
+    assert seen["journal"].source == "demos"
+
+
 def test_add_wires_working_persist_callback_to_add_licenses(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

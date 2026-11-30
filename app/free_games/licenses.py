@@ -132,6 +132,27 @@ def _batches(appids: list[int], size: int) -> list[list[int]]:
     return [appids[i : i + size] for i in range(0, len(appids), size)]
 
 
+Journal = Callable[..., None]  # journal(event, **fields), см. journal.py
+
+
+def _no_journal(_event: str, **_fields: object) -> None:
+    pass
+
+
+def _license_count(client: Any) -> int:
+    return len(getattr(client, "licenses", None) or {})
+
+
+def _name(eresult: Any) -> str:
+    return str(getattr(eresult, "name", eresult))
+
+
+def _ids(granted_appids: Any) -> list[int] | None:
+    if granted_appids is None:
+        return None
+    return [int(a) for a in granted_appids]
+
+
 def _sleep(client: Any, seconds: float) -> None:
     """Пауза через client.sleep (gevent): time.sleep замораживает CM-клиент —
     входящие ответы не читаются, heartbeat не уходит."""
@@ -147,8 +168,9 @@ class _LateGrants:
     ловит и такие.
     """
 
-    def __init__(self, client: Any) -> None:
+    def __init__(self, client: Any, journal: Journal = _no_journal) -> None:
         self._client = client
+        self._journal = journal
         self.granted: set[int] = set()
         self._emsg: Any = None
         if hasattr(client, "on"):
@@ -159,8 +181,19 @@ class _LateGrants:
 
     def _on_response(self, msg: Any) -> None:
         body = getattr(msg, "body", None)
-        for appid in getattr(body, "granted_appids", None) or []:
-            self.granted.add(int(appid))
+        granted = _ids(getattr(body, "granted_appids", None) or [])
+        self.granted.update(granted or [])
+        code = getattr(body, "eresult", None)
+        if code is not None:
+            from steam.enums import EResult
+
+            code = _name(EResult(code))
+        self._journal(
+            "response",
+            result=code,
+            granted=granted,
+            licenses=_license_count(self._client),
+        )
 
     def take(self, batch: list[int]) -> list[int]:
         return [a for a in batch if a in self.granted]
@@ -175,9 +208,10 @@ class _Run:
     (сбрасывается любым ответом), barren — ответы без выдачи (сбрасывается
     любой выдачей)."""
 
-    def __init__(self) -> None:
+    def __init__(self, journal: Journal = _no_journal) -> None:
         self.silent = 0
         self.barren = 0
+        self.journal = journal
 
 
 def _is_silent(eresult: Any, granted_appids: Any) -> bool:
@@ -202,14 +236,24 @@ def _request_batch_with_backoff(
     out = _BatchOutcome()
     silent = 0
     while True:
+        started = time.monotonic()
         try:
             eresult, granted_appids, _granted_packageids = (
                 client.request_free_license(batch)
             )
         except Exception as e:
             log.warning("Steam CM: request_free_license упал: %s", e)
+            run.journal("request", asked=list(batch), result=f"exception: {e}")
             out.error += batch
             return out
+        run.journal(
+            "request",
+            asked=list(batch),
+            result=_name(eresult),
+            granted=_ids(granted_appids),
+            sec=round(time.monotonic() - started, 2),
+            licenses=_license_count(client),
+        )
 
         if eresult == eresult_cls.LimitExceeded:
             out.added += late.take(batch)
@@ -319,6 +363,7 @@ def add_licenses(
     *,
     batch_size: int = BATCH_SIZE,
     persist: Callable[[int, str], None] | None = None,
+    journal: Journal = _no_journal,
 ) -> AddResult:
     """Запрашивает бесплатные лицензии батчами на живом CM-клиенте.
 
@@ -335,6 +380,9 @@ def add_licenses(
     Исключение при вызове — error (appid из батча, транзиент — восстановим
     --retry-errors).
 
+    journal (опционально) получает события для замера лимита, см.
+    app/free_games/journal.py.
+
     persist (опционально) вызывается СРАЗУ по каждому решённому appid батча
     ("added"/"refused"/"error"), ДО перехода к следующему батчу. Живая
     находка (аудит 2026-08-10): AddResult копился в памяти и персистился
@@ -349,13 +397,32 @@ def add_licenses(
 
     result = AddResult()
     batches = _batches(appids, batch_size)
-    late = _LateGrants(client)
-    run = _Run()
+    late = _LateGrants(client, journal)
+    run = _Run(journal)
+    journal("start", pending=len(appids), licenses=_license_count(client))
+    finished = False
     try:
         _add_batches(client, batches, EResult, late, run, result, persist)
+        finished = True
     finally:
         late.close()
+        journal(
+            "end",
+            stop=_stop_reason(result) if finished else "interrupted",
+            added=len(result.added),
+            refused=len(result.refused),
+            deferred=len(result.deferred),
+            error=len(result.error),
+            licenses=_license_count(client),
+        )
     return result
+
+
+def _stop_reason(result: AddResult) -> str:
+    for reason in ("hit_cap", "session_dead", "stalled", "no_grant"):
+        if getattr(result, reason):
+            return reason
+    return "done"
 
 
 def _add_batches(

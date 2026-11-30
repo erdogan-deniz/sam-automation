@@ -6,6 +6,7 @@ import logging
 from typing import Any, Literal
 
 from app.free_games import discovery, licenses, report, state
+from app.free_games.journal import Journal
 from app.logging_setup import SEPARATOR
 from app.steam.packageinfo import expand_packages_to_apps
 from app.steam.steam_api import fetch_owned_games
@@ -120,7 +121,9 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
             # файл, пропускается при следующих запусках) кандидатов не пишем.
             log.error("Steam CM: вход не удался — добавление невозможно")
             return licenses.AddResult(error=list(pending))
-        result = licenses.add_licenses(client, pending, persist=_persist)
+        result = licenses.add_licenses(
+            client, pending, persist=_persist, journal=Journal("free")
+        )
 
     for appid in result.added:
         state.mark_added(appid)
