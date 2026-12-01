@@ -78,20 +78,17 @@ def discover(
 
 def _without_owned(
     client: Any, steam_path: Any, appids: list[int]
-) -> list[int]:
+) -> list[int] | None:
     """appids минус то, что уже в библиотеке по лицензиям CM-сессии.
 
     Пустая библиотека значит, что прочитать её не удалось: у живого аккаунта
-    лицензии есть всегда. Тогда добавление отменяется.
+    лицензии есть всегда. Тогда None — добавлять нельзя.
     """
     owned = set(
         expand_packages_to_apps(steam_path, set(client.licenses.keys()))
     )
     if not owned:
-        raise RuntimeError(
-            "Steam CM: библиотека пуста или не прочиталась — "
-            "добавление отменено"
-        )
+        return None
     left = [a for a in appids if a not in owned]
     log.info(
         "Steam CM: уже в библиотеке из списка: %d", len(appids) - len(left)
@@ -153,7 +150,15 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
             # файл, пропускается при следующих запусках) кандидатов не пишем.
             log.error("Steam CM: вход не удался — добавление невозможно")
             return licenses.AddResult(error=list(pending))
-        pending = _without_owned(client, steam_path, pending)[:limit]
+        left = _without_owned(client, steam_path, pending)
+        if left is None:
+            # Как отказ входа: сбой разовый, в error.txt ничего не пишем.
+            log.error(
+                "Steam CM: библиотека пуста или не прочиталась — "
+                "добавление отменено"
+            )
+            return licenses.AddResult(error=list(pending))
+        pending = left[:limit]
         if not pending:
             log.info("Нет кандидатов к добавлению")
             return licenses.AddResult()

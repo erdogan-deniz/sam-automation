@@ -710,5 +710,9 @@ def test_add_with_unknown_library_does_not_request(
 
     monkeypatch.setattr(orch.licenses, "add_licenses", _boom)
 
-    with pytest.raises(RuntimeError, match="библиотека пуста"):
-        orch.add()
+    # Не исключение: ночной цикл останавливается на трейсбеке, а список
+    # лицензий иногда не приходит разово (01.12.2026, 2 входа из 4).
+    result = orch.add()
+
+    assert result.error == [1]
+    assert state_mod.load_error_ids() == set()
