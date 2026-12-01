@@ -14,6 +14,7 @@
     python scripts/library/add_free_content.py --add --dlc   # только DLC к своим играм
     python scripts/library/add_free_content.py --list        # показать candidates.txt
     python scripts/library/add_free_content.py --add --limit 100
+    python scripts/library/add_free_content.py --add --saved  # без обхода каталога
     python scripts/library/add_free_content.py --add --retry-errors
     python scripts/library/add_free_content.py --reset
 """
@@ -51,6 +52,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--add",
         action="store_true",
         help="Реально добавить лицензии (по умолчанию — dry-run, только discover)",
+    )
+    parser.add_argument(
+        "--saved",
+        action="store_true",
+        help=(
+            "С --add: добавить из списка прошлого поиска, не обходя каталог "
+            "заново (флаги типов при этом не действуют)"
+        ),
     )
     types = parser.add_argument_group(
         "типы контента (без флагов — все; флаги складываются)"
@@ -93,7 +102,12 @@ def _selected_types(args: argparse.Namespace) -> frozenset[str]:
 
 
 def main() -> None:
-    args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
+    parser = _build_parser()
+    args = parser.parse_args(casefold_options(sys.argv[1:]))
+    if args.saved and not args.add:
+        parser.error("--saved действует только вместе с --add")
+    if args.saved and any(getattr(args, t) for t in CONTENT_TYPES):
+        parser.error("--saved берёт готовый список, флаги типов не действуют")
 
     setup_logging(name="add_free_content", category="library/add_free_content")
     cfg = load_config()
@@ -131,6 +145,7 @@ def main() -> None:
         limit=args.limit,
         cfg=cfg,
         types=_selected_types(args),
+        use_saved=args.saved,
     )
 
 
