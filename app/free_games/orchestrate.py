@@ -26,8 +26,8 @@ def discover(
     через expand_packages_to_apps, тот же путь, что у scan_library.py, плюс
     GetOwnedGames: по owned решается, к своей ли игре DLC. Отсутствие Steam,
     неуспех CM-логина или GetOwnedGames НЕ роняют discover — owned просто
-    неполон (лишнее отсеется на фазе add как refused, DLC к играм без
-    owned не попадут в кандидаты).
+    неполон (имеющееся ещё раз вычитает add(), DLC к играм без owned не
+    попадут в кандидаты).
     """
     log.info(SEPARATOR)
     steam_path = find_steam_path()
@@ -79,10 +79,19 @@ def discover(
 def _without_owned(
     client: Any, steam_path: Any, appids: list[int]
 ) -> list[int]:
-    """appids минус то, что уже в библиотеке по лицензиям CM-сессии."""
+    """appids минус то, что уже в библиотеке по лицензиям CM-сессии.
+
+    Пустая библиотека значит, что прочитать её не удалось: у живого аккаунта
+    лицензии есть всегда. Тогда добавление отменяется.
+    """
     owned = set(
         expand_packages_to_apps(steam_path, set(client.licenses.keys()))
     )
+    if not owned:
+        raise RuntimeError(
+            "Steam CM: библиотека пуста или не прочиталась — "
+            "добавление отменено"
+        )
     left = [a for a in appids if a not in owned]
     log.info(
         "Steam CM: уже в библиотеке из списка: %d", len(appids) - len(left)
@@ -90,9 +99,7 @@ def _without_owned(
     return left
 
 
-def add(
-    *, limit: int | None = None, skip_owned: bool = False
-) -> licenses.AddResult:
+def add(*, limit: int | None = None) -> licenses.AddResult:
     """Фаза add: request_free_license батчами по candidates.txt (resume-aware).
 
     persist инкрементально — по мере решения каждого батча в add_licenses —
@@ -102,9 +109,10 @@ def add(
     persist), но остаётся страховкой — тот же паттерн, что в
     app.wishlist.orchestrate.add.
 
-    skip_owned — для списка без свежего discover (--saved): имеющееся
-    вычитается здесь же. Запрос на него Steam может не подтвердить, и игра
-    попала бы в терминальный refused.txt.
+    Имеющееся вычитается здесь же, в сессии, которая добавляет. discover мог
+    пройти без вычета (не удался вход), а --saved берёт старый список. На
+    запрос имеющегося Steam отвечает «выдано» или «отказано», и такие appid
+    попадали в added.txt и в терминальный refused.txt (01.12.2026).
     """
     candidates = state.load_candidates()
     already_added = state.load_added_ids()
@@ -117,18 +125,16 @@ def add(
         and a not in already_refused
         and a not in already_error
     ]
-    steam_path = find_steam_path() if skip_owned else None
-    if skip_owned and not steam_path:
-        raise RuntimeError(
-            "Папка Steam не найдена — не узнать, что уже в библиотеке; "
-            "запустите без --saved"
-        )
-    if limit is not None and not skip_owned:
-        pending = pending[:limit]
-
     if not pending:
         log.info("Нет кандидатов к добавлению")
         return licenses.AddResult()
+
+    steam_path = find_steam_path()
+    if not steam_path:
+        raise RuntimeError(
+            "Папка Steam не найдена — не узнать, что уже в библиотеке; "
+            "добавление отменено"
+        )
 
     log.info(SEPARATOR)
     log.info("Добавление бесплатных лицензий: %d кандидатов", len(pending))
@@ -147,11 +153,10 @@ def add(
             # файл, пропускается при следующих запусках) кандидатов не пишем.
             log.error("Steam CM: вход не удался — добавление невозможно")
             return licenses.AddResult(error=list(pending))
-        if skip_owned:
-            pending = _without_owned(client, steam_path, pending)[:limit]
-            if not pending:
-                log.info("Нет кандидатов к добавлению")
-                return licenses.AddResult()
+        pending = _without_owned(client, steam_path, pending)[:limit]
+        if not pending:
+            log.info("Нет кандидатов к добавлению")
+            return licenses.AddResult()
         result = licenses.add_licenses(
             client, pending, persist=_persist, journal=Journal("free")
         )
@@ -197,7 +202,7 @@ def run(
     result = licenses.AddResult()
     try:
         if use_saved:
-            result = add(limit=limit, skip_owned=True)
+            result = add(limit=limit)
         else:
             candidates = discover(
                 api_key=getattr(cfg, "steam_api_key", ""),
