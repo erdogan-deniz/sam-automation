@@ -27,8 +27,8 @@ def discover() -> list[int]:
     owned вычисляется из client.licenses живой CM-сессии (authoritative для
     аккаунта) через expand_packages_to_apps — тот же путь, что и free_games.
     Отсутствие Steam или неуспех CM-логина НЕ роняет discover — просто owned
-    не вычитается (кандидаты могут включать уже имеющееся, лишнее отсеется
-    на фазе add как DuplicateRequest/refused).
+    не вычитается (кандидаты могут включать уже имеющееся, его ещё раз
+    вычитает add()).
     """
     log.info(SEPARATOR)
     discovered = discovery.discover_candidates()
@@ -67,12 +67,40 @@ def discover() -> list[int]:
     return candidates
 
 
+def _without_owned(
+    client: Any, steam_path: Any, appids: list[int]
+) -> list[int]:
+    """appids минус то, что уже в библиотеке по лицензиям CM-сессии.
+
+    Пустая библиотека значит, что прочитать её не удалось: у живого аккаунта
+    лицензии есть всегда. Тогда добавление отменяется.
+    """
+    owned = set(
+        expand_packages_to_apps(steam_path, set(client.licenses.keys()))
+    )
+    if not owned:
+        raise RuntimeError(
+            "Steam CM: библиотека пуста или не прочиталась — "
+            "добавление отменено"
+        )
+    left = [a for a in appids if a not in owned]
+    log.info(
+        "Steam CM: уже в библиотеке из списка: %d", len(appids) - len(left)
+    )
+    return left
+
+
 def add(*, limit: int | None = None) -> licenses.AddResult:
     """Фаза add: request_free_license батчами по candidates.txt (resume-aware).
 
     persist инкрементально (по каждому батчу add_licenses) переживает килл
     посреди многоминутного retry-шторма; финальный проход по result.* —
     страховка (_append_id идемпотентен). Тот же паттерн, что free_games.
+
+    Имеющееся вычитается здесь же, в сессии, которая добавляет. discover мог
+    пройти без вычета (не удался вход), а --saved берёт старый список. На
+    запрос имеющегося Steam отвечает «выдано» или «отказано», и такие appid
+    попадали в added.txt и в терминальный refused.txt (01.12.2026).
     """
     candidates = state.load_candidates()
     already_added = state.load_added_ids()
@@ -85,12 +113,16 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
         and a not in already_refused
         and a not in already_error
     ]
-    if limit is not None:
-        pending = pending[:limit]
-
     if not pending:
         log.info("Нет кандидатов к добавлению")
         return licenses.AddResult()
+
+    steam_path = find_steam_path()
+    if not steam_path:
+        raise RuntimeError(
+            "Папка Steam не найдена — не узнать, что уже в библиотеке; "
+            "добавление отменено"
+        )
 
     log.info(SEPARATOR)
     log.info("Добавление demo-лицензий: %d кандидатов", len(pending))
@@ -105,10 +137,14 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
 
     with cm_session() as client:
         if client is None:
+            # Отказ входа — сбой аккаунта, а не игр: в error.txt (терминальный
+            # файл, пропускается при следующих запусках) кандидатов не пишем.
             log.error("Steam CM: вход не удался — добавление невозможно")
-            for appid in pending:
-                state.mark_error(appid)
             return licenses.AddResult(error=list(pending))
+        pending = _without_owned(client, steam_path, pending)[:limit]
+        if not pending:
+            log.info("Нет кандидатов к добавлению")
+            return licenses.AddResult()
         result = licenses.add_licenses(
             client, pending, persist=_persist, journal=Journal("demos")
         )

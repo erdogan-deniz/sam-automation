@@ -24,6 +24,11 @@ def _patch_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(state_mod, "ADDED_FILE", tmp_path / "added.txt")
     monkeypatch.setattr(state_mod, "REFUSED_FILE", tmp_path / "refused.txt")
     monkeypatch.setattr(state_mod, "ERROR_FILE", tmp_path / "error.txt")
+    # Библиотека по умолчанию: папка Steam есть, в ней одно постороннее приложение.
+    monkeypatch.setattr(orch, "find_steam_path", lambda: "C:/steam")
+    monkeypatch.setattr(
+        orch, "expand_packages_to_apps", lambda _p, _k: [999999]
+    )
 
 
 class _FakeClient:
@@ -158,9 +163,10 @@ def test_add_no_pending_returns_empty_without_cm_login(
     assert result == orch.licenses.AddResult()
 
 
-def test_add_cm_login_failed_marks_all_pending_as_error(
+def test_add_cm_login_failed_does_not_persist_candidates_as_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # Отказ входа — сбой аккаунта, а не игр: error.txt терминален.
     _patch_state(monkeypatch, tmp_path)
     state_mod.save_candidates([1, 2])
     monkeypatch.setattr(orch, "cm_session", _fake_cm_session(None))
@@ -168,7 +174,84 @@ def test_add_cm_login_failed_marks_all_pending_as_error(
     result = orch.add()
 
     assert result.error == [1, 2]
-    assert state_mod.load_error_ids() == {1, 2}
+    assert state_mod.load_error_ids() == set()
+
+
+def test_add_does_not_ask_for_what_is_in_the_library(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Живой случай 01.12.2026: вход в discover не удался, owned не вычелся, и
+    # add запросил уже имеющееся — Steam отвечал на такие «выдано»/«отказ».
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1, 2, 3, 4])
+    monkeypatch.setattr(
+        orch, "cm_session", _fake_cm_session(_FakeClient({100: object()}))
+    )
+    monkeypatch.setattr(
+        orch,
+        "expand_packages_to_apps",
+        lambda _p, packages: [1, 3] if packages == {100} else [999999],
+    )
+    captured: dict = {}
+
+    def fake_add_licenses(client, appids, **_k):
+        captured["appids"] = appids
+        return orch.licenses.AddResult()
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", fake_add_licenses)
+
+    orch.add(limit=1)
+
+    assert captured["appids"] == [2]  # limit — после вычета имеющегося
+
+
+def test_add_with_nothing_left_requests_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1, 2])
+    monkeypatch.setattr(orch, "cm_session", _fake_cm_session(_FakeClient({})))
+    monkeypatch.setattr(orch, "expand_packages_to_apps", lambda _p, _k: [1, 2])
+
+    def _boom(*_a, **_k):
+        raise AssertionError("запрашивать нечего")
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", _boom)
+
+    assert orch.add() == orch.licenses.AddResult()
+
+
+def test_add_without_steam_folder_does_not_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1])
+    monkeypatch.setattr(orch, "find_steam_path", lambda: None)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("без вычета имеющегося входить незачем")
+
+    monkeypatch.setattr(orch, "cm_session", _boom)
+
+    with pytest.raises(RuntimeError, match="Папка Steam не найдена"):
+        orch.add()
+
+
+def test_add_with_unknown_library_does_not_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1])
+    monkeypatch.setattr(orch, "cm_session", _fake_cm_session(_FakeClient({})))
+    monkeypatch.setattr(orch, "expand_packages_to_apps", lambda _p, _k: [])
+
+    def _boom(*_a, **_k):
+        raise AssertionError("библиотека неизвестна — запрашивать нельзя")
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", _boom)
+
+    with pytest.raises(RuntimeError, match="библиотека пуста"):
+        orch.add()
 
 
 def test_add_passes_demos_journal_to_add_licenses(
