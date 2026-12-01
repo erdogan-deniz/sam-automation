@@ -76,7 +76,23 @@ def discover(
     return candidates
 
 
-def add(*, limit: int | None = None) -> licenses.AddResult:
+def _without_owned(
+    client: Any, steam_path: Any, appids: list[int]
+) -> list[int]:
+    """appids минус то, что уже в библиотеке по лицензиям CM-сессии."""
+    owned = set(
+        expand_packages_to_apps(steam_path, set(client.licenses.keys()))
+    )
+    left = [a for a in appids if a not in owned]
+    log.info(
+        "Steam CM: уже в библиотеке из списка: %d", len(appids) - len(left)
+    )
+    return left
+
+
+def add(
+    *, limit: int | None = None, skip_owned: bool = False
+) -> licenses.AddResult:
     """Фаза add: request_free_license батчами по candidates.txt (resume-aware).
 
     persist инкрементально — по мере решения каждого батча в add_licenses —
@@ -85,6 +101,10 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
     возврата избыточен на успешном пути (все appid уже персистнуты через
     persist), но остаётся страховкой — тот же паттерн, что в
     app.wishlist.orchestrate.add.
+
+    skip_owned — для списка без свежего discover (--saved): имеющееся
+    вычитается здесь же. Запрос на него Steam может не подтвердить, и игра
+    попала бы в терминальный refused.txt.
     """
     candidates = state.load_candidates()
     already_added = state.load_added_ids()
@@ -97,7 +117,13 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
         and a not in already_refused
         and a not in already_error
     ]
-    if limit is not None:
+    steam_path = find_steam_path() if skip_owned else None
+    if skip_owned and not steam_path:
+        raise RuntimeError(
+            "Папка Steam не найдена — не узнать, что уже в библиотеке; "
+            "запустите без --saved"
+        )
+    if limit is not None and not skip_owned:
         pending = pending[:limit]
 
     if not pending:
@@ -121,6 +147,11 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
             # файл, пропускается при следующих запусках) кандидатов не пишем.
             log.error("Steam CM: вход не удался — добавление невозможно")
             return licenses.AddResult(error=list(pending))
+        if skip_owned:
+            pending = _without_owned(client, steam_path, pending)[:limit]
+            if not pending:
+                log.info("Нет кандидатов к добавлению")
+                return licenses.AddResult()
         result = licenses.add_licenses(
             client, pending, persist=_persist, journal=Journal("free")
         )
@@ -142,8 +173,12 @@ def run(
     limit: int | None,
     cfg: Any,
     types: frozenset[str] = ALL_TYPES,
+    use_saved: bool = False,
 ) -> None:
     """Точка входа: dry-run по умолчанию, реально добавляет только при do_add=True.
+
+    use_saved (только с do_add): добавить из candidates.txt прошлого discover,
+    не обходя каталог заново.
 
     discover() и add() (если do_add) выполняются под общим try/except —
     Ctrl+C/исключение ВО ВРЕМЯ discover() (включая CM-логин) раньше уходили
@@ -161,13 +196,16 @@ def run(
     candidates: list[int] = []
     result = licenses.AddResult()
     try:
-        candidates = discover(
-            api_key=getattr(cfg, "steam_api_key", ""),
-            steam_id=getattr(cfg, "steam_id", ""),
-            types=types,
-        )
-        if do_add:
-            result = add(limit=limit)
+        if use_saved:
+            result = add(limit=limit, skip_owned=True)
+        else:
+            candidates = discover(
+                api_key=getattr(cfg, "steam_api_key", ""),
+                steam_id=getattr(cfg, "steam_id", ""),
+                types=types,
+            )
+            if do_add:
+                result = add(limit=limit)
     except KeyboardInterrupt:
         status = "interrupted"
         log.info("Прервано (Ctrl+C).")

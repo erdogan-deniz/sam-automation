@@ -93,6 +93,8 @@ python scripts/library/add_free_content.py --add --dlc  # only free DLC for your
 
 #    --games --dlc --software --videos --hardware
 #                    content types, flags combine (default: all)
+#    --saved         with --add: use the list from the last search instead of
+#                    scanning the catalog again (no type flags)
 #    --list          show current candidates and exit
 #    --reset         wipe resume state
 #    --retry-errors  retry transient failures (clears error.txt)
