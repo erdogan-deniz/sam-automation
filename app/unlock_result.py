@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -14,3 +14,6 @@ class UnlockResult:
     newly_unlocked: int = 0
     skipped: bool = False
     skip_reason: str = ""
+    # API-имена достижений, которые SAM отказался выставить (их пропустили,
+    # остальные сохранены).
+    rejected: list[str] = field(default_factory=list)
