@@ -19,9 +19,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from app.cookies import get_web_cookies
+from app.cookies import account_token, get_web_cookies
 from app.exceptions import SAMError
-from app.inventory import badges, fees, items, market, plan, state
+from app.inventory import badges, fees, items, market, plan, reconcile, state
 from app.inventory.http import SteamHttp
 from app.inventory.items import Item
 from app.inventory.plan import Decision, Quote
@@ -41,6 +41,7 @@ _LABEL = "Распродажа"
 class Row:
     item: Item
     decision: Decision
+    quote: Quote | None = None
 
 
 @dataclass
@@ -101,11 +102,18 @@ def build_plan(
             badge_levels=badge_levels,
             m=m,
         )
-        rows.append(Row(it, decision))
+        rows.append(
+            Row(
+                it,
+                decision,
+                quotes.get(it.market_hash_name) if it.marketable else None,
+            )
+        )
     return rows
 
 
 def _loop(
+    http: market.Http,
     rows: list[Row],
     op: Callable[[Row], str],
     *,
@@ -117,7 +125,25 @@ def _loop(
     raw: dict[int, str] = {}
 
     def call(asset: int, _token: str) -> wishlist_api.Classification:
-        outcome = op(by_asset[asset])
+        row = by_asset[asset]
+        if row.quote is not None:
+            fresh = market.get_quote(http, row.item.market_hash_name)
+            if fresh != row.quote:
+                log.warning(
+                    "Цена изменилась или недоступна. Предмет %d пропущен до нового плана",
+                    asset,
+                )
+                return "error"
+        if not state.reserve(asset):
+            log.warning("Предмет %d уже обработан или требует сверки", asset)
+            return "error"
+        try:
+            outcome = op(by_asset[asset])
+        except Exception:
+            log.exception("Сверьте предмет %d в Steam перед повтором", asset)
+            return "error"
+        if outcome in ("pending_limit", "rate_limit", "auth_fail"):
+            state.release(asset)
         raw[asset] = outcome
         if outcome in ("listed", "pending_confirm", "ok"):
             return "added"
@@ -129,7 +155,10 @@ def _loop(
             return "wall"
         if outcome in ("refused", "rate_limit", "auth_fail"):
             return outcome  # type: ignore[return-value]
-        raise RuntimeError(f"сбой операции: {outcome}")
+        log.warning(
+            "Сверьте предмет %d в Steam и uncertain.txt перед повтором", asset
+        )
+        return "error"
 
     def persist(asset: int, outcome: str) -> None:
         if outcome == "added":
@@ -175,7 +204,7 @@ def sell(
             state.mark_listed(asset)
 
     res, raw, by_asset = _loop(
-        rows, op, interval=interval, sleep=sleep, persist_ok=persist_ok
+        http, rows, op, interval=interval, sleep=sleep, persist_ok=persist_ok
     )
     out = Result(
         done=len(res.added),
@@ -218,6 +247,7 @@ def grind(
         return outcome
 
     res, _raw, _by = _loop(
+        http,
         rows,
         op,
         interval=interval,
@@ -283,6 +313,15 @@ def _summarize(rows: list[Row]) -> None:
         log.info("  пропущено %d: %s", n, reason)
 
 
+def authenticated_http(steam_id: str) -> SteamHttp:
+    cookies = get_web_cookies("", interactive=False)
+    if cookies is None or account_token(cookies, steam_id) is None:
+        raise market.AuthExpired(
+            "Нужен вход в Steam Community для настроенного аккаунта"
+        )
+    return SteamHttp(cookies["steamLoginSecure"])
+
+
 def run(
     *,
     do_sell: bool,
@@ -295,12 +334,12 @@ def run(
     cfg: Any,
     http: market.Http | None = None,
     sleep: Callable[[float], None] = time.sleep,
-) -> None:
+) -> int:
     """Точка входа: по умолчанию dry-run, действия — только по --sell/--grind."""
     if reset:
         state.reset()
         log.info("Состояние распродажи сброшено")
-        return
+        return 0
 
     status: Literal["ok", "interrupted", "error", "dry_run"] = "ok"
     rows: list[Row] = []
@@ -308,13 +347,7 @@ def run(
     ground = Result()
     try:
         if http is None:
-            cookies = get_web_cookies("", interactive=False)
-            if cookies is None:
-                raise market.AuthExpired(
-                    "нет действующей веб-сессии Steam — войдите через "
-                    "app.cookies.playwright"
-                )
-            http = SteamHttp(cookies["steamLoginSecure"])
+            http = authenticated_http(steam_id)
         ensure = getattr(http, "ensure_session", None)
         if ensure is not None:
             ensure(steam_id)
@@ -329,7 +362,12 @@ def run(
         sack = market.get_quote(http, SACK_NAME)
         if sack is None:
             raise SAMError("не удалось получить цену мешка самоцветов")
-        m = fees.min_fee(sack.currency)
+        read_page = getattr(http, "market_page", None)
+        m = (
+            reconcile.current_minimum(read_page, steam_id, sack.currency)
+            if read_page is not None
+            else fees.min_fee(sack.currency)
+        )
         rows = build_plan(
             http,
             inventory,
@@ -341,7 +379,7 @@ def run(
         _summarize(rows)
         if list_only:
             _print_plan(rows)
-            return
+            return 0
 
         budget = limit
         if do_sell:
@@ -359,7 +397,12 @@ def run(
                 sold = sell(
                     http, steam_id, todo, interval=interval, sleep=sleep
                 )
-        if do_grind and not sold.auth_fail and not sold.hit_wall:
+        if (
+            do_grind
+            and not sold.auth_fail
+            and not sold.hit_wall
+            and not sold.error
+        ):
             todo = [r for r in rows if r.decision.action == "grind"]
             todo = todo if budget is None else todo[: max(budget, 0)]
             if todo:
@@ -421,3 +464,14 @@ def run(
     except BaseException:
         # Отчёт — терминальный шаг: Ctrl+C здесь не должен выходить трейсбеком.
         log.exception("Не удалось сформировать финальный отчёт.")
+
+    return (
+        130
+        if status == "interrupted"
+        else int(
+            status == "error"
+            or bool(
+                sold.error or ground.error or sold.hit_wall or ground.hit_wall
+            )
+        )
+    )

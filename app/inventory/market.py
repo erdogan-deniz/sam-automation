@@ -122,7 +122,7 @@ def sell_item(
     )
     if status != 200:
         return _status_outcome(status)
-    if not body or not body.get("success"):
+    if not body or body.get("success") != 1:
         message = str((body or {}).get("message", ""))
         log.warning(
             "Steam отказал в лоте %s: %s", assetid, message or "без текста"
@@ -131,7 +131,7 @@ def sell_item(
         # отказ по предмету, а сигнал «подтвердите лоты и запустите снова».
         if "pending confirmation" in message.lower():
             return "pending_limit"
-        return "refused"
+        return "refused" if body and body.get("success") == 0 else "error"
     if body.get("requires_confirmation"):
         return "pending_confirm"
     return "listed"
@@ -159,7 +159,7 @@ def grind_item(
     if status != 200:
         return _status_outcome(status), 0
     if not body or body.get("success") != 1:
-        return "refused", 0
+        return ("refused" if body and body.get("success") == 0 else "error"), 0
     received = 0
     for key, value in body.items():
         if key.strip() == "goo_value_received":

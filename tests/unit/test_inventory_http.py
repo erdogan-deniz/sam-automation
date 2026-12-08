@@ -52,7 +52,7 @@ def _make(
 
 def test_get_json_parses_body_and_sends_login_cookie() -> None:
     script = Script(_ok({"a": 1}))
-    assert _make(script).get_json("https://x/y") == {"a": 1}
+    assert _make(script).get_json("https://steamcommunity.com/y") == {"a": 1}
     cookie = script.requests[0].get_header("Cookie")
     assert "steamLoginSecure=7656||jwt" in cookie
     assert script.requests[0].get_header("Accept") == "*/*"
@@ -61,7 +61,9 @@ def test_get_json_parses_body_and_sends_login_cookie() -> None:
 def test_gzip_body_is_decoded() -> None:
     body = gzip.compress(json.dumps({"ok": True}).encode())
     script = Script((200, _headers(), body))
-    assert _make(script).get_json("https://x/y") == {"ok": True}
+    assert _make(script).get_json("https://steamcommunity.com/y") == {
+        "ok": True
+    }
 
 
 def test_get_json_retries_429_with_backoff() -> None:
@@ -71,7 +73,9 @@ def test_get_json_retries_429_with_backoff() -> None:
         (429, _headers(), b"null"),
         _ok({"done": 1}),
     )
-    assert _make(script, sleeps).get_json("https://x/y") == {"done": 1}
+    assert _make(script, sleeps).get_json("https://steamcommunity.com/y") == {
+        "done": 1
+    }
     assert len(sleeps) == 2
     assert sleeps[1] > sleeps[0]
 
@@ -80,7 +84,7 @@ def test_get_json_gives_up_after_budget_with_rate_limited() -> None:
     sleeps: list[float] = []
     script = Script(*[(429, _headers(), b"null")] * 20)
     with pytest.raises(RateLimited):
-        _make(script, sleeps).get_json("https://x/y")
+        _make(script, sleeps).get_json("https://steamcommunity.com/y")
     assert len(script.requests) == inv_http.GET_ATTEMPTS
 
 
@@ -88,13 +92,13 @@ def test_get_json_gives_up_after_budget_with_rate_limited() -> None:
 def test_get_json_auth_error(status) -> None:
     script = Script((status, _headers(), b""))
     with pytest.raises(AuthExpired):
-        _make(script).get_json("https://x/y")
+        _make(script).get_json("https://steamcommunity.com/y")
 
 
 def test_get_json_client_error_is_not_retried() -> None:
     script = Script((404, _headers(), b"nope"))
     with pytest.raises(inv_http.HttpError):
-        _make(script).get_json("https://x/y")
+        _make(script).get_json("https://steamcommunity.com/y")
     assert len(script.requests) == 1
 
 
@@ -102,14 +106,16 @@ def test_get_json_client_error_is_not_retried() -> None:
 def test_get_json_retries_server_errors(status) -> None:
     sleeps: list[float] = []
     script = Script((status, _headers(), b"oops"), _ok({"done": 1}))
-    assert _make(script, sleeps).get_json("https://x/y") == {"done": 1}
+    assert _make(script, sleeps).get_json("https://steamcommunity.com/y") == {
+        "done": 1
+    }
     assert len(sleeps) == 1
 
 
 def test_get_json_persistent_server_error_gives_http_error() -> None:
     script = Script(*[(500, _headers(), b"oops")] * 20)
     with pytest.raises(inv_http.HttpError) as exc:
-        _make(script).get_json("https://x/y?key=SECRET")
+        _make(script).get_json("https://steamcommunity.com/y?key=SECRET")
     assert len(script.requests) == inv_http.GET_ATTEMPTS
     assert "SECRET" not in str(exc.value)
 
@@ -123,7 +129,9 @@ def test_sessionid_is_taken_from_set_cookie_and_sent_in_post() -> None:
     )
     h = _make(script)
     h.ensure_session("7656")
-    status, body = h.post_form("https://x/sell", {"a": "1"}, "https://ref")
+    status, body = h.post_form(
+        "https://steamcommunity.com/sell", {"a": "1"}, "https://ref"
+    )
     assert (status, body) == (200, {"success": True})
     req = script.requests[1]
     cookie = req.get_header("Cookie")
@@ -148,7 +156,10 @@ def test_post_form_429_is_returned_not_retried() -> None:
     )
     h = _make(script)
     h.ensure_session("7656")
-    assert h.post_form("https://x", {}, "https://r") == (429, None)
+    assert h.post_form("https://steamcommunity.com/sell", {}, "https://r") == (
+        429,
+        None,
+    )
     assert len(script.requests) == 2
 
 
@@ -160,10 +171,30 @@ def test_post_form_network_error_is_status_zero() -> None:
 
     h = inv_http.SteamHttp("7656||jwt", send=boom, sleep=lambda s: None)
     h.ensure_session("7656")
-    assert h.post_form("https://x", {}, "https://r") == (0, None)
+    assert h.post_form("https://steamcommunity.com/sell", {}, "https://r") == (
+        0,
+        None,
+    )
 
 
 def test_post_form_without_session_refuses() -> None:
     h = _make(Script())
     with pytest.raises(inv_http.HttpError):
-        h.post_form("https://x", {}, "https://r")
+        h.post_form("https://steamcommunity.com/sell", {}, "https://r")
+
+
+def test_market_pages_are_read_only_and_reject_http_errors():
+    script = Script(
+        (200, _headers(), gzip.compress(b"page")), (429, _headers(), b"limited")
+    )
+    http = _make(script)
+    assert http.market_page("history", 2) == "page"
+    with pytest.raises(inv_http.HttpError, match="429"):
+        http.market_page("activelistings", 1)
+    with pytest.raises(ValueError):
+        http.market_page("sellitem", 1)
+    assert [r.get_method() for r in script.requests] == ["GET", "GET"]
+    assert (
+        script.requests[0].full_url
+        == "https://steamcommunity.com/market/history?p=2"
+    )

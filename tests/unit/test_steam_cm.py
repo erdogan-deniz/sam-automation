@@ -517,3 +517,29 @@ def test_read_cm_app_ids_still_works_via_cm_session(monkeypatch):
     )
     assert steam_cm.read_steam_cm_app_ids("C:/steam", "user") == [10, 20]
     assert fake.disconnect_calls == 1
+
+
+def test_verification_never_reads_password_or_retries_login(
+    monkeypatch, tmp_path
+):
+    fake = _FakeCMFlow([EResult.OK])
+    cleared = _patch_cm_flow(monkeypatch, fake, refresh="RT")
+    username = tmp_path / "username.txt"
+    username.write_text("user")
+    monkeypatch.setattr(steam_cm, "_USERNAME_FILE", username)
+
+    def unexpected():
+        raise AssertionError("verification must not read a password")
+
+    monkeypatch.setattr(steam_cm, "_load_session", unexpected)
+    calls = []
+
+    def denied(*args, **kwargs):
+        calls.append(kwargs)
+        return EResult.AccessDenied
+
+    monkeypatch.setattr(steam_cm, "_cm_login_with_jwt", denied)
+    with steam_cm.cm_session(token_only=True) as client:
+        assert client is None
+    assert calls == [{"forget_invalid": False}]
+    assert cleared["n"] == 0

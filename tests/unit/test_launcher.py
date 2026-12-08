@@ -274,13 +274,13 @@ def test_idle_split_uses_monotonic_not_wall_clock(monkeypatch):
     assert sum(clock.sleeps) == 10  # идлил весь срок
 
 
-def test_kill_all_sam_games_kills_each_pid(monkeypatch):
-    # kill_all_sam_games добивает КАЖДЫЙ найденный SAM.Game.exe по PID.
+def test_cleanup_skips_foreign_game(monkeypatch):
+    monkeypatch.setattr(launcher, "belongs_to", lambda pid, parents: pid != 202)
     killed: list[int] = []
     monkeypatch.setattr(launcher, "_get_sam_game_pids", lambda: {101, 202, 303})
     monkeypatch.setattr(launcher, "_kill_pid", killed.append)
     launcher.kill_all_sam_games()
-    assert sorted(killed) == [101, 202, 303]
+    assert sorted(killed) == [101, 303]
 
 
 def test_kill_all_sam_games_noop_when_none(monkeypatch):

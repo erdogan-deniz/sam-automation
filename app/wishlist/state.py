@@ -14,16 +14,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from app.cache import GAMES_DIR
 from app.id_file import (
     _append_id,
     _atomic_write_text,
-    _remove_id,
+    _locked,
+    _read_ids_strict,
+    _remove_locked,
     load_ids_file,
     read_ids_ordered,
+    set_outcome,
 )
 from app.wishlist.content import ALL_TYPES, ordered
 
@@ -60,8 +65,77 @@ def save_candidates(
     )
 
 
+# Каждое подтверждение сразу попадает на диск. Большой отсортированный
+# список обновляем в конце серии и каждые 256 изменений.
+_BATCH = ContextVar("wishlist_batch", default=False)
+_BATCH_SIZE = 256
+
+
+def _journal() -> Path:
+    return ADDED_FILE.with_suffix(".pending")
+
+
+def _changes() -> list[int]:
+    try:
+        lines = _journal().read_text(encoding="utf8").splitlines()
+    except FileNotFoundError:
+        return []
+    changes = [int(line) for line in lines]
+    if not changes or 0 in changes:
+        raise ValueError("Повреждён журнал изменений вишлиста")
+    return changes
+
+
+def _snapshot_locked(changes: list[int]) -> set[int]:
+    ids = _read_ids_strict(ADDED_FILE, reject_invalid=True)
+    for delta in changes:
+        if delta > 0:
+            ids.add(delta)
+        else:
+            ids.discard(-delta)
+    return ids
+
+
+def _merge_locked(changes: list[int]) -> None:
+    if changes:
+        ids = _snapshot_locked(changes)
+        # Повтор после сбоя между заменой и удалением журнала безопасен.
+        _atomic_write_text(
+            ADDED_FILE, "".join(f"{i}\n" for i in sorted(ids)), durable=True
+        )
+        _journal().unlink()
+
+
 def load_added_ids() -> set[int]:
-    return load_ids_file(ADDED_FILE)
+    with _locked(ADDED_FILE.parent):
+        return _snapshot_locked(_changes())
+
+
+@contextmanager
+def batch_changes() -> Iterator[None]:
+    token = _BATCH.set(True)
+    try:
+        yield
+    finally:
+        _BATCH.reset(token)
+        if _journal().exists():
+            with _locked(ADDED_FILE.parent):
+                _merge_locked(_changes())
+
+
+def _record(appid: int, *, added: bool) -> None:
+    if appid <= 0:
+        raise ValueError("Ожидается положительный AppID")
+    with _locked(ADDED_FILE.parent):
+        changes = _changes()
+        changes.append(appid if added else -appid)
+        _atomic_write_text(
+            _journal(), "".join(f"{i}\n" for i in changes), durable=True
+        )
+        if added:
+            _remove_locked(ERROR_FILE, appid)
+        if not _BATCH.get() or len(changes) >= _BATCH_SIZE:
+            _merge_locked(changes)
 
 
 def load_refused_ids() -> set[int]:
@@ -73,17 +147,17 @@ def load_error_ids() -> set[int]:
 
 
 def mark_added(appid: int) -> None:
-    _append_id(ADDED_FILE, appid)
+    _record(appid, added=True)
 
 
 def unmark_added(appid: int) -> None:
     """Убирает appid из added.txt: удалён из вишлиста чисткой (B-18) —
     вышедшая игра снова попадёт в кандидатов."""
-    _remove_id(ADDED_FILE, appid)
+    _record(appid, added=False)
 
 
 def mark_refused(appid: int) -> None:
-    _append_id(REFUSED_FILE, appid)
+    set_outcome(REFUSED_FILE, appid, (ERROR_FILE,))
 
 
 def mark_error(appid: int) -> None:
@@ -105,6 +179,6 @@ def clear_state() -> None:
         REFUSED_FILE,
         ERROR_FILE,
     ]
-    for path in paths:
-        if path.exists():
-            path.unlink()
+    with _locked(ADDED_FILE.parent):
+        for path in [*paths, _journal()]:
+            path.unlink(missing_ok=True)

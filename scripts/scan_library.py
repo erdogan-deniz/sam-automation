@@ -18,10 +18,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import argparse
 import logging
-import os
-
-# Должно быть до любого импорта protobuf (используется steam библиотекой)
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 from app.cache import ALL_IDS_FILE, save_game_names
 from app.cli import casefold_options
@@ -149,7 +145,7 @@ def main(allow_shrink: bool = False) -> None:
         дубль. На диск (см. ниже) идёт числовая сортировка, а не этот порядок.
         """
         for gid in new_ids:
-            if gid not in seen:
+            if gid > 0 and gid not in seen:
                 seen.add(gid)
                 combined.append(gid)
 

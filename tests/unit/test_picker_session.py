@@ -399,3 +399,8 @@ def test_success_returns_connected_game_app(monkeypatch):
     )
     assert session.add_and_open_game(730, timeout=1.0) is game_app
     assert killed == []  # успешный процесс не убиваем
+
+
+@pytest.fixture(autouse=True)
+def _own_test_processes(monkeypatch):
+    monkeypatch.setattr(ps, "belongs_to", lambda pid, parents: True)

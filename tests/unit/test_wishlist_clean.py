@@ -12,6 +12,9 @@ import app.wishlist.clean_state as cs
 import app.wishlist.state as wstate
 from app.wishlist.discovery import StoreFlags
 
+TEST_TOKEN = "header.eyJzdWIiOiI3NjU2MTE5Nzk2MDI2NTc3MSJ9.sig"
+TEST_COOKIE = "76561197960265771||" + TEST_TOKEN
+
 
 def _patch_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(cs, "CANDIDATES_FILE", tmp_path / "c.txt")
@@ -57,7 +60,7 @@ def test_discover_store_failure_keeps_old_candidates(
     monkeypatch, tmp_path
 ) -> None:
     _patch_state(monkeypatch, tmp_path)
-    cs.save_candidates([9])
+    cs.save_candidates([9], steam_id="76561197960265771")
     monkeypatch.setattr(clean.discovery, "fetch_wishlist_ids", lambda _s: {1})
 
     def _boom(_ids):
@@ -74,13 +77,15 @@ def test_discover_store_failure_keeps_old_candidates(
 
 def _cookies(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setattr(
-        clean, "get_web_cookies", lambda *a, **k: {"steamLoginSecure": "x||tok"}
+        clean,
+        "get_web_cookies",
+        lambda *a, **k: {"steamLoginSecure": TEST_COOKIE},
     )
 
 
 def test_remove_persists_and_unmarks_added(monkeypatch, tmp_path) -> None:
     _patch_state(monkeypatch, tmp_path)
-    cs.save_candidates([1, 2, 3])
+    cs.save_candidates([1, 2, 3], steam_id="76561197960265771")
     cs.mark_removed(3)  # уже удалён прошлым прогоном — пропускается
     wstate.mark_added(1)
     wstate.mark_added(2)
@@ -98,9 +103,9 @@ def test_remove_persists_and_unmarks_added(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(clean.wishlist_api, "add_pending", fake_pending)
 
-    result = clean.remove(interval=0)
+    result = clean.remove(steam_id="76561197960265771", interval=0)
 
-    assert seen["token"] == "tok"
+    assert seen["token"] == TEST_TOKEN
     assert seen["pending"] == [1, 2]
     assert seen["call"] is clean.wishlist_api.remove_from_wishlist
     assert result.added == [1]
@@ -111,7 +116,7 @@ def test_remove_persists_and_unmarks_added(monkeypatch, tmp_path) -> None:
 
 def test_remove_respects_limit(monkeypatch, tmp_path) -> None:
     _patch_state(monkeypatch, tmp_path)
-    cs.save_candidates([1, 2, 3])
+    cs.save_candidates([1, 2, 3], steam_id="76561197960265771")
     _cookies(monkeypatch)
     seen = {}
 
@@ -120,15 +125,17 @@ def test_remove_respects_limit(monkeypatch, tmp_path) -> None:
         return clean.wishlist_api.AddResult()
 
     monkeypatch.setattr(clean.wishlist_api, "add_pending", fake_pending)
-    clean.remove(limit=2, interval=0)
+    clean.remove(steam_id="76561197960265771", limit=2, interval=0)
     assert seen["pending"] == [1, 2]
 
 
 def test_remove_without_session_is_auth_fail(monkeypatch, tmp_path) -> None:
     _patch_state(monkeypatch, tmp_path)
-    cs.save_candidates([1])
+    cs.save_candidates([1], steam_id="76561197960265771")
     monkeypatch.setattr(clean, "get_web_cookies", lambda *a, **k: None)
-    assert clean.remove(interval=0).auth_fail is True
+    assert (
+        clean.remove(steam_id="76561197960265771", interval=0).auth_fail is True
+    )
 
 
 def test_remove_nothing_pending_skips_session(monkeypatch, tmp_path) -> None:
@@ -138,7 +145,8 @@ def test_remove_nothing_pending_skips_session(monkeypatch, tmp_path) -> None:
         raise AssertionError("без кандидатов сессия не нужна")
 
     monkeypatch.setattr(clean, "get_web_cookies", _boom)
-    assert clean.remove(interval=0).added == []
+    cs.save_candidates([], steam_id="76561197960265771")
+    assert clean.remove(steam_id="76561197960265771", interval=0).added == []
 
 
 # ── run ───────────────────────────────────────────────────────────────────
@@ -208,6 +216,8 @@ def test_run_saved_skips_discover_and_removes_saved_candidates(
 ) -> None:
     _patch_state(monkeypatch, tmp_path)
 
+    cs.save_candidates([1, 2], steam_id="s")
+
     def _boom(**_k):
         raise AssertionError("с --saved магазин заново не проверяется")
 
@@ -238,7 +248,7 @@ def test_run_saved_skips_discover_and_removes_saved_candidates(
 
 def test_run_list_only_prints_candidates(monkeypatch, tmp_path, capsys) -> None:
     _patch_state(monkeypatch, tmp_path)
-    cs.save_candidates([4, 5])
+    cs.save_candidates([4, 5], steam_id="76561197960265771")
 
     def _boom(**_k):
         raise AssertionError("--list не обращается к Steam")

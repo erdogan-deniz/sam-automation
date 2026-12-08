@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 log = logging.getLogger("sam_automation")
@@ -24,7 +26,7 @@ _REPLACE_RETRY_ATTEMPTS = 5
 _REPLACE_RETRY_DELAY = 0.1  # секунд между попытками
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _atomic_write_text(path: Path, text: str, *, durable: bool = False) -> None:
     """Атомарно пишет text в path: tmp-файл рядом + os.replace.
 
     Прямой write_text открывает файл на запись (truncate) ПЕРЕД записью: краш
@@ -41,6 +43,9 @@ def _atomic_write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         for attempt in range(_REPLACE_RETRY_ATTEMPTS):
             try:
                 os.replace(tmp, path)
@@ -96,7 +101,7 @@ def read_ids_ordered(path: Path) -> list[int]:
     return list(dict.fromkeys(_iter_ids(path)))
 
 
-def _read_ids_strict(path: Path) -> set[int]:
+def _read_ids_strict(path: Path, *, reject_invalid: bool = False) -> set[int]:
     """Читает id-файл в set; при СБОЕ чтения существующего файла бросает.
 
     Бросает OSError (сбой ввода-вывода) либо UnicodeDecodeError (файл не в
@@ -118,11 +123,18 @@ def _read_ids_strict(path: Path) -> set[int]:
             try:
                 out.add(int(line))
             except ValueError:
+                if reject_invalid:
+                    raise ValueError(f"Некорректный ID в {path}") from None
                 log.warning("Невалидная строка в %s: %r", path, line)
     return out
 
 
 def _append_id(path: Path, game_id: int) -> None:
+    with _locked(path.parent):
+        _append_locked(path, game_id)
+
+
+def _append_locked(path: Path, game_id: int) -> None:
     """Добавляет ID в файл, сохраняя числовую сортировку (атомарно).
 
     Если чтение СУЩЕСТВУЮЩЕГО файла упало (не «файла нет», а транзиентный сбой —
@@ -147,6 +159,11 @@ def _append_id(path: Path, game_id: int) -> None:
 
 
 def _remove_id(path: Path, game_id: int) -> None:
+    with _locked(path.parent):
+        _remove_locked(path, game_id)
+
+
+def _remove_locked(path: Path, game_id: int) -> None:
     """Удаляет ID из файла, сохраняя числовую сортировку (атомарно).
 
     No-op, если файла нет или ID в нём отсутствует (файл не переписывается).
@@ -155,7 +172,7 @@ def _remove_id(path: Path, game_id: int) -> None:
     """
     if not path.exists():
         return
-    ids = set(_iter_ids(path))
+    ids = _read_ids_strict(path)
     if game_id not in ids:
         return
     ids.discard(game_id)
@@ -163,3 +180,36 @@ def _remove_id(path: Path, game_id: int) -> None:
         _atomic_write_text(path, "\n".join(str(i) for i in sorted(ids)) + "\n")
     else:
         path.unlink()
+
+
+@contextmanager
+def _locked(directory: Path, *, wait: bool = True) -> Iterator[None]:
+    """ОС освобождает блокировку даже при аварии процесса."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".ids.lock").open("a+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(
+                lock.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1
+            )
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+
+
+def set_outcome(
+    path: Path, game_id: int, alternatives: tuple[Path, ...]
+) -> None:
+    """Сначала фиксируем новый исход, затем снимаем старые в том же каталоге."""
+    with _locked(path.parent):
+        ids = _read_ids_strict(path)
+        if game_id not in ids:
+            ids.add(game_id)
+            _atomic_write_text(path, "".join(f"{i}\n" for i in sorted(ids)))
+        for other in alternatives:
+            if other != path:
+                _remove_locked(other, game_id)

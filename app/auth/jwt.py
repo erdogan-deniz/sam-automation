@@ -12,6 +12,7 @@ from ._constants import (
     _JWT_REFRESH_CLIENT_FILE,
     _JWT_REFRESH_FILE,
 )
+from .protected import ProtectionError, load_secret, save_secret
 
 log = logging.getLogger("sam_automation")
 
@@ -24,9 +25,9 @@ def _save_jwt_refresh(
     path различает scope токена (WebBrowser-куки vs SteamClient-логон в CM).
     """
     _CRED_DIR.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    save_secret(
+        path,
         json.dumps({"steamid": steamid, "refresh_token": refresh_token}),
-        encoding="utf-8",
     )
     log.debug("IAuthService: refresh_token сохранён (%s)", path.name)
 
@@ -57,7 +58,9 @@ def _load_refresh_token(path: Path = _JWT_REFRESH_FILE) -> str | None:
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(load_secret(path))
+    except ProtectionError:
+        raise
     except Exception:
         return None
     refresh_token = data.get("refresh_token", "")
@@ -74,11 +77,13 @@ def _jwt_from_refresh_token(path: Path = _JWT_REFRESH_FILE) -> dict | None:
         return None
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(load_secret(path))
         steamid = data.get("steamid", "")
         refresh_token = data.get("refresh_token", "")
         if not steamid or not refresh_token:
             return None
+    except ProtectionError:
+        raise
     except Exception:
         return None
 
@@ -142,7 +147,12 @@ def _jwt_from_refresh_token(path: Path = _JWT_REFRESH_FILE) -> dict | None:
 
 
 def _cm_login_with_jwt(
-    client: Any, username: str, refresh_token: str, connect_timeout: int
+    client: Any,
+    username: str,
+    refresh_token: str,
+    connect_timeout: int,
+    *,
+    forget_invalid: bool = True,
 ) -> Any:
     """Логинится в Steam CM используя JWT refresh_token (без пароля и 2FA).
 
@@ -211,7 +221,7 @@ def _cm_login_with_jwt(
         # Отозванный/протухший client-scope refresh_token: чистим кэш, иначе
         # тот же битый токен предъявляется каждый раз (вечно-мёртвый CM).
         # Транзиентные (None/сеть/TryAnotherCM) кэш НЕ трогают.
-        if _refresh_token_dead(result):
+        if forget_invalid and _refresh_token_dead(result):
             _JWT_REFRESH_CLIENT_FILE.unlink(missing_ok=True)
             log.debug(
                 "Steam CM (JWT): протухший refresh_token удалён (%s)",

@@ -46,7 +46,9 @@ _ERESULT_NO_MATCH = "42"
 
 # "wall" возвращает только внешний call (распродажа инвентаря): немедленная
 # остановка цикла без пометки остальных, как упор в rate-limit-стену.
-Classification = Literal["added", "refused", "rate_limit", "auth_fail", "wall"]
+Classification = Literal[
+    "added", "refused", "rate_limit", "auth_fail", "wall", "error"
+]
 
 
 @dataclass
@@ -68,14 +70,18 @@ def _classify(http_status: int, eresult: str | None) -> Classification:
     429 (заголовок мог не прийти) либо eresult=84 (RateLimitExceeded) →
     rate_limit; HTTP 401 → auth_fail (сессия истекла/невалидна).
     """
-    if http_status == 401:
+    if http_status in (401, 403):
         return "auth_fail"
     if http_status == 429 or eresult == _ERESULT_RATE_LIMIT:
         return "rate_limit"
+    if http_status != 200:
+        return "error"
     if eresult == _ERESULT_OK:
         return "added"
     return (
-        "refused"  # включая eresult в (_ERESULT_FAIL, _ERESULT_INVALID_PARAM)
+        "refused"
+        if eresult in (_ERESULT_FAIL, _ERESULT_INVALID_PARAM)
+        else "error"
     )
 
 
@@ -244,6 +250,16 @@ def add_pending(
             streak = 0
             i += 1
             sleep(interval)
+        elif classification == "error":
+            result.error.append(appid)
+            if persist is not None:
+                persist(appid, "error")
+            log.warning(
+                "%s: неопределённый ответ Steam для %d, серия остановлена",
+                label,
+                appid,
+            )
+            break
         elif classification == "auth_fail":
             result.auth_fail = True
             break

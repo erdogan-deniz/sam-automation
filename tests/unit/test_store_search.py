@@ -10,6 +10,8 @@ import email.message
 import json
 import urllib.error
 
+import pytest
+
 from app.steam import store_search
 
 
@@ -164,19 +166,18 @@ def test_search_page_retries_on_429_then_succeeds(monkeypatch):
     assert calls["n"] == 2
 
 
-def test_search_page_network_error_returns_empty(monkeypatch):
+def test_search_page_network_error_raises(monkeypatch):
     def fake_urlopen(req, timeout=15):
         raise OSError("connection reset")
 
     monkeypatch.setattr(store_search.urllib.request, "urlopen", fake_urlopen)
-    appids, total = store_search.search_page(
-        category1=998, start=0, count=100, maxprice_free=True
-    )
-    assert appids == []
-    assert total == 0
+    with pytest.raises(RuntimeError):
+        store_search.search_page(
+            category1=998, start=0, count=100, maxprice_free=True
+        )
 
 
-def test_search_page_null_fields_return_empty_not_crash(monkeypatch):
+def test_search_page_null_fields_raise(monkeypatch):
     monkeypatch.setattr(
         store_search.urllib.request,
         "urlopen",
@@ -189,8 +190,7 @@ def test_search_page_null_fields_return_empty_not_crash(monkeypatch):
             }
         ),
     )
-    appids, total = store_search.search_page(
-        category1=998, start=0, count=100, maxprice_free=True
-    )
-    assert appids == []
-    assert total == 0
+    with pytest.raises(RuntimeError):
+        store_search.search_page(
+            category1=998, start=0, count=100, maxprice_free=True
+        )

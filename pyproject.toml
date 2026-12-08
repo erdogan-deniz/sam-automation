@@ -38,5 +38,6 @@ module = [
     "steam.*",
     "gevent.*",
     "win32api",
+    "win32crypt",
 ]
 ignore_missing_imports = true

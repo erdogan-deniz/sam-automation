@@ -145,7 +145,9 @@ class _Run:
         monkeypatch.setattr(
             mw,
             "_labels_for",
-            lambda game_id, api_name: table.get(api_name, (set(), set())),
+            lambda game_id, api_name, steam_path: table.get(
+                api_name, (set(), set())
+            ),
         )
 
     def go(self):

@@ -164,7 +164,7 @@ def test_main_reset_clears_state_before_run(monkeypatch) -> None:
     assert calls["run"] is not None
 
 
-def test_main_retry_errors_clears_only_error_ids(monkeypatch) -> None:
+def test_main_retry_errors_preserves_pending_ids(monkeypatch) -> None:
     cfg = _cfg()
     calls = _stub_common(
         monkeypatch, cfg, ["fill_wishlist.py", "--retry-errors"]
@@ -183,7 +183,8 @@ def test_main_retry_errors_clears_only_error_ids(monkeypatch) -> None:
 
     wishlist_add.main()
 
-    assert cleared["errors"] is True
+    assert cleared["errors"] is False
+    assert calls["run"]["retry_errors"]
     assert calls["run"] is not None
 
 

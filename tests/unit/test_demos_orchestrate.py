@@ -585,3 +585,23 @@ def test_run_dry_run_report_result_raises_does_not_crash(
         limit=None,
         cfg=SimpleNamespace(),
     )  # не должно поднять исключение
+
+
+def test_failed_second_page_preserves_saved_candidates(monkeypatch, tmp_path):
+    from app.steam import store_search
+
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([7, 8])
+
+    def page(**kwargs):
+        if kwargs["start"]:
+            raise RuntimeError("offline")
+        return [1], 500
+
+    monkeypatch.setattr(store_search, "search_page", page)
+    monkeypatch.setattr(store_search.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(orch.report, "report_result", lambda **kw: None)
+    code = orch.run(
+        do_add=False, list_only=False, limit=None, cfg=SimpleNamespace()
+    )
+    assert code == 1 and state_mod.load_candidates() == [7, 8]

@@ -44,9 +44,7 @@ def search_page(
 ) -> tuple[list[int], int]:
     """Одна страница store search. Возвращает (appids, total_count).
 
-    Сетевой/JSON сбой после исчерпания ретраев → ([], 0), не исключение —
-    вызывающая пагинация (collect_category) трактует пустой список как
-    конец результатов (частичная выборка допустима, полнота не обещана).
+    Непроверенную страницу нельзя принимать за конец списка.
     """
     params = (
         f"query&start={start}&count={count}&category1={category1}"
@@ -61,8 +59,16 @@ def search_page(
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-            results_html = data.get("results_html") or ""
-            total_count_raw = data.get("total_count") or 0
+            if data.get("success", True) not in (1, True) or not isinstance(
+                data.get("results_html"), str
+            ):
+                raise RuntimeError("Некорректный ответ витрины Steam")
+            results_html = data["results_html"]
+            total_count_raw = data.get("total_count")
+            if not str(total_count_raw).isdigit():
+                raise RuntimeError(
+                    "Неизвестное число результатов витрины Steam"
+                )
             appids = [int(m) for m in _APPID_RE.findall(results_html)]
             return appids, int(total_count_raw)
         except urllib.error.HTTPError as e:
@@ -76,13 +82,19 @@ def search_page(
                 time.sleep(_RETRY_DELAY)
                 continue
             log.warning("Store search вернул %s: %s", e.code, e.reason)
-            return [], 0
+            raise RuntimeError(
+                "Не удалось получить страницу витрины Steam"
+            ) from e
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             log.warning("Store search сетевой сбой: %s", e)
-            return [], 0
+            raise RuntimeError(
+                "Не удалось получить страницу витрины Steam"
+            ) from e
         except (ValueError, TypeError) as e:
             log.warning("Store search вернул неожиданный ответ: %s", e)
-            return [], 0
+            raise RuntimeError(
+                "Не удалось получить страницу витрины Steam"
+            ) from e
     return [], 0  # недостижимо (цикл всегда return'ит) — для mypy
 
 
@@ -106,7 +118,9 @@ def collect_category(
             maxprice_free=maxprice_free,
         )
         if not appids:
-            break  # пустая страница — конец результатов ИЛИ сбой (уже залогирован)
+            if start < total_count or (start and not total_count):
+                raise RuntimeError("Поиск Steam оборвался до конца списка")
+            break
         for appid in appids:
             if appid not in seen:
                 seen.add(appid)

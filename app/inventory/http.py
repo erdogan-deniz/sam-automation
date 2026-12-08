@@ -101,7 +101,8 @@ class SteamHttp:
         req.add_header("User-Agent", _UA)
         req.add_header("Accept", "*/*")
         req.add_header("Accept-Language", "en-US,en;q=0.9")
-        req.add_header("Cookie", self._cookie())
+        if url.startswith(_COMMUNITY + "/"):
+            req.add_unredirected_header("Cookie", self._cookie())
         for k, v in (extra or {}).items():
             req.add_header(k, v)
         return req
@@ -113,6 +114,19 @@ class SteamHttp:
                 self._sessionid = m.group(1)
 
     # --- публичное -------------------------------------------------------
+
+    def market_page(self, section: str, page: int) -> str:
+        """Только чтение страницы личных лотов или истории."""
+        if section not in {"activelistings", "history"} or page < 1:
+            raise ValueError("Некорректная страница маркета")
+        req = self._request(f"{_COMMUNITY}/market/{section}?p={page}")
+        try:
+            status, _, body = self._send(req)
+        except (OSError, http.client.HTTPException):
+            raise HttpError("Не удалось прочитать страницу маркета") from None
+        if status != 200:
+            raise HttpError(f"Страница маркета недоступна (HTTP {status})")
+        return _decode(body).decode("utf-8")
 
     def ensure_session(self, steamid64: str) -> None:
         """Получает sessionid обычным GET (JSON инвентаря, 1 предмет)."""
@@ -137,7 +151,8 @@ class SteamHttp:
             if status in (401, 403):
                 raise AuthExpired(f"HTTP {status}: сессия истекла")
             if status == 200:
-                self._take_sessionid(headers)
+                if url.startswith(_COMMUNITY + "/"):
+                    self._take_sessionid(headers)
                 parsed = _loads(body)
                 if parsed is None:
                     raise HttpError("ответ не JSON-объект")
@@ -159,6 +174,8 @@ class SteamHttp:
     def post_form(
         self, url: str, form: dict[str, str], referer: str
     ) -> tuple[int, dict[str, Any] | None]:
+        if not url.startswith(_COMMUNITY + "/"):
+            raise HttpError("POST разрешён только в Steam Community")
         if not self._sessionid:
             raise HttpError("нет sessionid: сначала ensure_session()")
         payload = urllib.parse.urlencode(

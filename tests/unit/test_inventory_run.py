@@ -95,9 +95,11 @@ class FakeHttp:
 
 @pytest.fixture(autouse=True)
 def _state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(st, "SOLD_FILE", tmp_path / "sold.txt")
     monkeypatch.setattr(st, "LISTED_FILE", tmp_path / "listed.txt")
     monkeypatch.setattr(st, "PENDING_FILE", tmp_path / "pending.txt")
     monkeypatch.setattr(st, "GROUND_FILE", tmp_path / "ground.txt")
+    monkeypatch.setattr(st, "UNCERTAIN_FILE", tmp_path / "uncertain.txt")
     monkeypatch.setattr(st, "REFUSED_FILE", tmp_path / "refused.txt")
 
 
@@ -239,7 +241,7 @@ def test_sell_without_confirmation_is_recorded_as_listed() -> None:
     assert st.load_listed() == {5}
 
 
-def test_sell_refused_is_terminal_and_error_is_retryable() -> None:
+def test_sell_refused_is_terminal_and_unknown_requires_review() -> None:
     http = FakeHttp(
         {},
         post=[(200, {"success": False}), (500, None)],
@@ -255,9 +257,11 @@ def test_sell_refused_is_terminal_and_error_is_retryable() -> None:
         sleep=lambda s: None,
     )
     assert res.refused == 1 and res.error == 1 and res.done == 0
-    assert st.load_handled() == {
-        1
-    }  # ошибка не записана — повтор в след. прогоне
+    assert st.load_handled() == {1, 2}
+    assert st.UNCERTAIN_FILE.read_text().strip() == "2"
+    st.reset()
+    assert not st.reserve(2)
+    assert st.reserve(1)
 
 
 def test_sell_stops_at_wall_after_repeated_429() -> None:
@@ -349,6 +353,36 @@ def _books() -> dict[str, dict]:
         BG: _book(None, 252),
         EMO: _book(None, 252),
     }
+
+
+def test_partial_inventory_stops_before_market_or_changes(monkeypatch):
+    http = FakeHttp(_books())
+    reports = []
+    calls = []
+
+    def partial(url):
+        calls.append(url)
+        return {"success": 1, "total_inventory_count": 3, "assets": []}
+
+    monkeypatch.setattr(http, "get_json", partial)
+    monkeypatch.setattr(
+        inv_run, "report_result", lambda **kw: reports.append(kw)
+    )
+    code = inv_run.run(
+        do_sell=True,
+        do_grind=True,
+        list_only=False,
+        limit=None,
+        interval=0.0,
+        reset=False,
+        steam_id="7656",
+        cfg=_cfg(),
+        http=http,
+    )
+    assert code == 1
+    assert reports[-1]["status"] == "error"
+    assert len(calls) == 1 and "/inventory/" in calls[0]
+    assert not http.posts
 
 
 def test_run_dry_run_posts_nothing_and_reports_dry(world) -> None:
@@ -630,3 +664,23 @@ def test_sell_pending_limit_stops_without_marking_the_rest() -> None:
     assert st.load_handled() == {
         1
     }  # второй и третий повторятся в след. прогоне
+
+
+def test_price_changes_before_sale_leave_no_reservation():
+    http = FakeHttp({BG: _book(250, 20000)})
+    row = inv_run.Row(
+        _item("1", BG), Decision("sell_bid", received=100), Quote(266, 300, 5)
+    )
+    result = inv_run.sell(http, "7656", [row], interval=0, sleep=lambda _: None)
+    assert result.error and not http.posts and not st.load_handled()
+
+
+def test_new_bid_before_grinding_cancels_the_operation():
+    http = FakeHttp({BG: _book(8000, 9000)})
+    row = inv_run.Row(
+        _item("1", BG), Decision("grind", gems=80), Quote(None, 252, 5)
+    )
+    result = inv_run.grind(
+        http, "7656", [row], interval=0, sleep=lambda _: None
+    )
+    assert result.error and not http.posts and not st.load_handled()

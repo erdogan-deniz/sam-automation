@@ -171,7 +171,9 @@ def _farm_loop(
                     # Обновляем НЕинтерактивно раз за батч и перечитываем,
                     # чтобы не помечать игры unverified из-за истёкшей сессии.
                     cookie_refresh_tried = True
-                    fresh = get_web_cookies(cfg.steam_id, interactive=False)
+                    fresh = get_web_cookies(
+                        cfg.steam_id, interactive=False, refresh=True
+                    )
                     if fresh:
                         cookies = fresh
                         log.info(
@@ -342,7 +344,7 @@ def main() -> None:
         # пустым результатом". Обновляем один раз неинтерактивно и повторяем,
         # иначе ложно доложим "всё уже собрано" на самом деле мёртвой сессии.
         log.warning("Сессия истекла при поиске игр с дропами — обновляю куки")
-        fresh = get_web_cookies(cfg.steam_id, interactive=False)
+        fresh = get_web_cookies(cfg.steam_id, interactive=False, refresh=True)
         if not fresh:
             log.error(
                 "Не удалось обновить Steam-куки — сессия протухла, нужен "
@@ -363,8 +365,16 @@ def main() -> None:
         log.info("Нет игр с оставшимися card drops — всё уже получено!")
         sys.exit(0)
 
-    _farm_loop(games_with_drops, cfg, cookies, steam_id)
+    excluded = set(getattr(cfg, "exclude_ids", []))
+    games_with_drops = [
+        pair for pair in games_with_drops if pair[0] not in excluded
+    ]
+    if games_with_drops:
+        _farm_loop(games_with_drops, cfg, cookies, steam_id)
 
 
 if __name__ == "__main__":
+    import argparse
+
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

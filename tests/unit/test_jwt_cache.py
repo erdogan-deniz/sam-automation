@@ -42,7 +42,7 @@ def test_not_dead_on_transient_eresults():
 def test_load_refresh_token_reads_raw(tmp_path):
     f = tmp_path / "jwt_refresh_client.json"
     f.write_text(
-        json.dumps({"steamid": "76561198190468628", "refresh_token": "RT123"}),
+        json.dumps({"steamid": "76561197960265771", "refresh_token": "RT123"}),
         encoding="utf-8",
     )
     assert _load_refresh_token(f) == "RT123"
@@ -120,3 +120,15 @@ def test_cm_jwt_transient_keeps_client_cache(tmp_path, monkeypatch):
 
     assert result == EResult.TryAnotherCM
     assert f.exists()
+
+
+def test_verification_keeps_cache_on_denial(tmp_path, monkeypatch):
+    path = tmp_path / "jwt_refresh_client.json"
+    path.write_text("unchanged")
+    monkeypatch.setattr(jwtmod, "_JWT_REFRESH_CLIENT_FILE", path)
+    client = _FakeCMClient(int(EResult.AccessDenied))
+    assert (
+        jwtmod._cm_login_with_jwt(client, "user", "RT", 5, forget_invalid=False)
+        == EResult.AccessDenied
+    )
+    assert path.read_text() == "unchanged"

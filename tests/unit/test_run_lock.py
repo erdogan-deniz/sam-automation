@@ -261,3 +261,56 @@ def test_acquire_is_idempotent_for_same_process(tmp_path, monkeypatch):
     rl.acquire_run_lock("farm")
     rl.acquire_run_lock("farm")  # не должно бросить
     assert str(os.getpid()) in lock.read_text(encoding="utf-8")
+
+
+def test_other_checkout_cannot_take_live_locks(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    copy = tmp_path / "other"
+    (copy / "app").mkdir(parents=True)
+    for name in ("__init__.py", "run_lock.py", "id_file.py"):
+        shutil.copyfile(Path(rl.__file__).parent / name, copy / "app" / name)
+    env = dict(os.environ, USERPROFILE=str(tmp_path), HOME=str(tmp_path))
+    root = tmp_path / "AppData" / "Local" / "sam-automation" / "locks"
+    monkeypatch.setattr(rl, "LOCK_ROOT", root)
+    monkeypatch.setattr(rl, "LOCK_FILE", root / "sam" / "owner")
+    code = """
+from app import run_lock as rl
+import sys
+busy=sys.argv[1]=="busy"
+try:
+    rl.acquire_run_lock("other")
+except RuntimeError:
+    assert busy
+else:
+    assert not busy
+    rl.release_run_lock()
+try:
+    with rl.library_lock("wishlist"):
+        assert not busy
+except SystemExit:
+    assert busy
+with rl.library_lock("inventory"):
+    pass
+"""
+
+    def check(mode):
+        subprocess.run(
+            [sys.executable, "-c", code, mode],
+            cwd=copy,
+            env=env,
+            check=True,
+            timeout=15,
+        )
+
+    rl.acquire_run_lock("first")
+    try:
+        with rl.library_lock("wishlist"):
+            check("busy")
+    finally:
+        rl.release_run_lock()
+    check("free")

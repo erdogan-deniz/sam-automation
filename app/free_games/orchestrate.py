@@ -18,7 +18,11 @@ log = logging.getLogger("sam_automation")
 
 
 def discover(
-    *, api_key: str = "", steam_id: str = "", types: frozenset[str] = ALL_TYPES
+    *,
+    steam_path: str = "",
+    api_key: str = "",
+    steam_id: str = "",
+    types: frozenset[str] = ALL_TYPES,
 ) -> list[int]:
     """Фаза discover: каталог Steam → candidates.txt минус owned/added/refused.
 
@@ -30,7 +34,7 @@ def discover(
     попадут в кандидаты).
     """
     log.info(SEPARATOR)
-    steam_path = find_steam_path()
+    steam_path = steam_path or find_steam_path() or ""
     owned: set[int] = set()
     if steam_path:
         with cm_session() as client:
@@ -96,7 +100,9 @@ def _without_owned(
     return left
 
 
-def add(*, limit: int | None = None) -> licenses.AddResult:
+def add(
+    *, steam_path: str = "", limit: int | None = None
+) -> licenses.AddResult:
     """Фаза add: request_free_license батчами по candidates.txt (resume-aware).
 
     persist инкрементально — по мере решения каждого батча в add_licenses —
@@ -126,7 +132,7 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
         log.info("Нет кандидатов к добавлению")
         return licenses.AddResult()
 
-    steam_path = find_steam_path()
+    steam_path = steam_path or find_steam_path() or ""
     if not steam_path:
         raise RuntimeError(
             "Папка Steam не найдена — не узнать, что уже в библиотеке; "
@@ -184,7 +190,7 @@ def run(
     cfg: Any,
     types: frozenset[str] = ALL_TYPES,
     use_saved: bool = False,
-) -> None:
+) -> int:
     """Точка входа: dry-run по умолчанию, реально добавляет только при do_add=True.
 
     use_saved (только с do_add): добавить из candidates.txt прошлого discover,
@@ -195,27 +201,31 @@ def run(
     необработанным трейсбеком мимо честного отчёта; теперь оба случая дают
     status="interrupted"/"error", как и сбой во время add().
     """
+    paths = (
+        {"steam_path": cfg.steam_path} if getattr(cfg, "steam_path", "") else {}
+    )
     if list_only:
         listed_candidates = state.load_candidates()
         for appid in listed_candidates:
             print(appid)
         log.info("Кандидатов в candidates.txt: %d", len(listed_candidates))
-        return
+        return 0
 
     status: Literal["ok", "interrupted", "error", "dry_run"] = "ok"
     candidates: list[int] = []
     result = licenses.AddResult()
     try:
         if use_saved:
-            result = add(limit=limit)
+            result = add(limit=limit, **paths)
         else:
             candidates = discover(
+                **paths,
                 api_key=getattr(cfg, "steam_api_key", ""),
                 steam_id=getattr(cfg, "steam_id", ""),
                 types=types,
             )
             if do_add:
-                result = add(limit=limit)
+                result = add(limit=limit, **paths)
     except KeyboardInterrupt:
         status = "interrupted"
         log.info("Прервано (Ctrl+C).")
@@ -238,7 +248,7 @@ def run(
             # (BaseException) не должен пробрасываться из run() сырым
             # трейсбеком — статус уже честно посчитан (см. boost_playtime.py).
             log.exception("Не удалось сформировать финальный отчёт.")
-        return
+        return 0
 
     try:
         report.report_result(
@@ -256,3 +266,12 @@ def run(
         )
     except BaseException:
         log.exception("Не удалось сформировать финальный отчёт.")
+
+    return (
+        130
+        if status == "interrupted"
+        else int(
+            status == "error"
+            or bool(result.error or result.session_dead or result.stalled)
+        )
+    )
