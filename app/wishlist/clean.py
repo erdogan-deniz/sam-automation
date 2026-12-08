@@ -39,7 +39,7 @@ def discover(
     log.info(SEPARATOR)
     wishlisted = sorted(discovery.fetch_wishlist_ids(steam_id))
     log.info("Wishlist: позиций в вишлисте: %d", len(wishlisted))
-    flags = discovery.fetch_store_flags(wishlisted)
+    flags = discovery.fetch_store_flags(wishlisted, resume=False)
     chosen: set[int] = set()
     if "free" in reasons:
         chosen |= flags.free

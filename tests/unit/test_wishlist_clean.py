@@ -29,7 +29,9 @@ def _stub_store(monkeypatch, wishlist, free=(), coming=()) -> None:  # type: ign
     monkeypatch.setattr(
         clean.discovery,
         "fetch_store_flags",
-        lambda _ids: StoreFlags(free=set(free), coming_soon=set(coming)),
+        lambda _ids, *, resume: StoreFlags(
+            free=set(free), coming_soon=set(coming)
+        ),
     )
 
 
@@ -63,7 +65,8 @@ def test_discover_store_failure_keeps_old_candidates(
     cs.save_candidates([9], steam_id="76561197960265771")
     monkeypatch.setattr(clean.discovery, "fetch_wishlist_ids", lambda _s: {1})
 
-    def _boom(_ids):
+    def _boom(_ids, *, resume):
+        assert not resume
         raise RuntimeError("GetItems упал")
 
     monkeypatch.setattr(clean.discovery, "fetch_store_flags", _boom)

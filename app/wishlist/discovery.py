@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from app.steam.steam_api import (
     _TransientNetworkError,
     fetch_owned_games,
 )
+from app.wishlist import store_progress
 from app.wishlist.content import ALL_TYPES, CONTENT_TYPES, label
 
 log = logging.getLogger("sam_automation")
@@ -138,54 +140,89 @@ class StoreFlags:
     parents: dict[int, int] = field(default_factory=dict)
 
 
-def fetch_store_flags(appids: list[int]) -> StoreFlags:
-    """Бесплатное и не вышедшее среди appids: IStoreBrowseService/GetItems.
+def _store_batch(batch: list[int]) -> dict[int, store_progress.Item]:
+    payload = {
+        "ids": [{"appid": a} for a in batch],
+        # Без country_code Steam отвечает пустым response (живая проба
+        # 19.10.2026).
+        "context": {"language": "english", "country_code": "US"},
+        "data_request": {"include_release": True},
+    }
+    query = urllib.parse.quote(json.dumps(payload, separators=(",", ":")))
+    url = f"{BASE_URL}/IStoreBrowseService/GetItems/v1/?input_json={query}"
+    response = _get_items(url).get("response", {})
+    items = response.get("store_items")
+    if not isinstance(items, list):
+        raise RuntimeError("Steam GetItems не вернул store_items")
+    result: dict[int, store_progress.Item] = {}
+    expected = set(batch)
+    for it in items:
+        if not isinstance(it, dict):
+            raise RuntimeError("Повреждён ответ GetItems")
+        gid = it.get("id", it.get("appid"))
+        if type(gid) is not int or gid not in expected or gid in result:
+            raise RuntimeError("Неожиданный или повторный ID в GetItems")
+        status = it.get("success", 1)
+        if status in (9, 15):  # FileNotFound / AccessDenied
+            result[gid] = store_progress.Item(False, False, False, 0)
+            continue
+        if status != 1 or it.get("appid") != gid:
+            raise RuntimeError(f"GetItems не подтвердил {gid} (код {status})")
+        release = it.get("release") or {}
+        parent = (it.get("related_items") or {}).get("parent_appid") or 0
+        result[gid] = store_progress.Item(
+            True,
+            bool(it.get("is_free")),
+            bool(it.get("is_coming_soon") or release.get("is_coming_soon")),
+            int(parent),
+        )
+    if result.keys() != expected:
+        raise RuntimeError(
+            f"Неполный ответ GetItems ({len(result)} из {len(expected)}). Повтори проверку."
+        )
+    return result
 
-    Живая проба 19.10.2026: `is_free: true` стоит только у бесплатного (CS2,
-    Dota 2, TF2), `is_coming_soon: true` — у не вышедшего (и в
-    `release.is_coming_soon`); у прочих полей нет. Неизвестные магазину appid
-    остаются в unknown до следующего поиска. Сбой
-    запроса и ответ без store_items пробрасываются — см. discover_candidates.
-    """
-    flags = StoreFlags(unknown=set(appids))
-    batches = range(0, len(appids), _ITEMS_BATCH)
-    for n, start in enumerate(batches, 1):
-        payload = {
-            "ids": [{"appid": a} for a in appids[start : start + _ITEMS_BATCH]],
-            # Без country_code Steam отвечает пустым response (живая проба
-            # 19.10.2026).
-            "context": {"language": "english", "country_code": "US"},
-            "data_request": {"include_release": True},
-        }
-        query = urllib.parse.quote(json.dumps(payload, separators=(",", ":")))
-        url = f"{BASE_URL}/IStoreBrowseService/GetItems/v1/?input_json={query}"
-        response = _get_items(url).get("response", {})
-        if "store_items" not in response:
-            raise RuntimeError(
-                "Steam GetItems вернул ответ без store_items — "
-                "кандидаты не проверены"
-            )
-        for it in response["store_items"]:
-            if it.get("appid") is None:
-                continue
-            appid = int(it["appid"])
-            if appid <= 0 or it.get("success", 1) != 1:
-                continue
-            flags.unknown.discard(appid)
-            if it.get("is_free"):
-                flags.free.add(appid)
-            release = it.get("release") or {}
-            if it.get("is_coming_soon") or release.get("is_coming_soon"):
-                flags.coming_soon.add(appid)
-            parent = (it.get("related_items") or {}).get("parent_appid")
-            if parent:
-                flags.parents[appid] = int(parent)
-        if n % _ITEMS_PROGRESS_EVERY == 0:
-            log.info(
-                "Steam: проверено в магазине %d из %d",
-                min(start + _ITEMS_BATCH, len(appids)),
-                len(appids),
-            )
+
+def fetch_store_flags(appids: list[int], *, resume: bool = True) -> StoreFlags:
+    """Возобновляет длинную сверку по ID. Для удаления всегда запрашиваем свежие данные."""
+    requested = set(appids)
+    try:
+        with store_progress.progress(
+            resume and len(requested) > _ITEMS_BATCH
+        ) as db:
+            items = store_progress.load(db, requested) if db is not None else {}
+            if items:
+                log.info(
+                    "Продолжаю проверку магазина. Уже проверено %d из %d",
+                    len(items),
+                    len(requested),
+                )
+            todo = [gid for gid in dict.fromkeys(appids) if gid not in items]
+            for n, start in enumerate(range(0, len(todo), _ITEMS_BATCH), 1):
+                batch = _store_batch(todo[start : start + _ITEMS_BATCH])
+                if db is not None:
+                    store_progress.save(db, batch)
+                items.update(batch)
+                if n % _ITEMS_PROGRESS_EVERY == 0:
+                    log.info(
+                        "Steam: проверено в магазине %d из %d",
+                        len(items),
+                        len(requested),
+                    )
+            if db is not None:
+                store_progress.finish(db, requested)
+    except (sqlite3.Error, OSError) as exc:
+        raise RuntimeError(f"Не завершена проверка магазина: {exc}") from exc
+    flags = StoreFlags()
+    for gid, item in items.items():
+        if not item.available:
+            flags.unknown.add(gid)
+        if item.free:
+            flags.free.add(gid)
+        if item.coming:
+            flags.coming_soon.add(gid)
+        if item.parent:
+            flags.parents[gid] = item.parent
     return flags
 
 
