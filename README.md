@@ -65,6 +65,26 @@ version or changing Windows accounts may require signing in again. See
 
 Flag names are case-insensitive in every script: `--RESET` is `--reset`.
 
+### Sign in to Steam CM with a QR code
+
+Run this command when you need a new client session. Install the current
+requirements first and set `steam_id` in `config.yaml`. The window needs
+Python with Tcl/Tk and an interactive Windows desktop.
+
+```bash
+python scripts/login_qr.py
+```
+
+Scan the code in Steam Guard. Check that the request matches the sign-in you
+started on this PC. The program requests a Steam client session under the
+device name SAM Automation. Decline unexpected requests. Keep the QR private.
+Press Escape or close the window to cancel. The attempt expires after five minutes.
+
+The command checks the configured account, signs in to Steam CM and waits for
+the license list before replacing the encrypted client session. Subsequent
+runs can reuse it without a saved password. Browser cookies stay separate.
+Unattended jobs never open this window.
+
 ### Achievements (CLI)
 
 ```bash
@@ -283,6 +303,7 @@ sam-automation/
 │   ├── unlock_result.py    # Achievement unlock result type
 │   └── validator.py        # Pre-run config/param validation
 ├── scripts/
+│   ├── login_qr.py               # Sign in to Steam CM with Steam Guard
 │   ├── scan_library.py           # Collect App IDs (VDF + API + CM) → data/games/ids/all.txt
 │   ├── achievements/
 │   │   └── farm_achievements.py  # Main achievement unlock loop

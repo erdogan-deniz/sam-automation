@@ -19,17 +19,21 @@ log = logging.getLogger("sam_automation")
 
 
 def _save_jwt_refresh(
-    steamid: str, refresh_token: str, path: Path = _JWT_REFRESH_FILE
+    steamid: str,
+    refresh_token: str,
+    path: Path = _JWT_REFRESH_FILE,
+    *,
+    username: str = "",
 ) -> None:
     """Сохраняет JWT refresh-токен на диск для повторного использования без 2FA.
 
     path различает scope токена (WebBrowser-куки vs SteamClient-логон в CM).
     """
     _CRED_DIR.mkdir(parents=True, exist_ok=True)
-    save_secret(
-        path,
-        json.dumps({"steamid": steamid, "refresh_token": refresh_token}),
-    )
+    data = {"steamid": steamid, "refresh_token": refresh_token}
+    if username:
+        data["username"] = username
+    save_secret(path, json.dumps(data))
     log.debug("IAuthService: refresh_token сохранён (%s)", path.name)
 
 
@@ -49,23 +53,25 @@ def _refresh_token_dead(eresult) -> bool:
     return getattr(eresult, "name", str(eresult)) in _REFRESH_DEAD_ERRORS
 
 
-def _load_refresh_token(path: Path = _JWT_REFRESH_FILE) -> str | None:
-    """Читает СЫРОЙ refresh_token из кэша без сетевого обращения.
-
-    Для логона в CM нужен именно refresh_token (его кладут в поле
-    ClientLogon.access_token); деривация access_token не нужна и для client-scope
-    даёт пустой токен.
-    """
+def _load_cached_login(path: Path) -> tuple[str, str | None]:
+    """Старый кэш содержит только токен. QR сохраняет и имя в том же файле."""
     if not path.exists():
-        return None
+        return "", None
     try:
         data = json.loads(load_secret(path))
+        name = data.get("username", "")
+        token = data.get("refresh_token")
+        if isinstance(name, str) and isinstance(token, str) and token:
+            return name, token
     except ProtectionError:
         raise
-    except Exception:
-        return None
-    refresh_token = data.get("refresh_token", "")
-    return refresh_token or None
+    except (ValueError, AttributeError, OSError):
+        pass
+    return "", None
+
+
+def _load_refresh_token(path: Path = _JWT_REFRESH_FILE) -> str | None:
+    return _load_cached_login(path)[1]
 
 
 def _jwt_from_refresh_token(path: Path = _JWT_REFRESH_FILE) -> dict | None:
