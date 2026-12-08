@@ -183,4 +183,7 @@ def load_config(config_path: str = "config.yaml") -> Config:
     if cfg.sam_game_exe_path and not os.path.isabs(cfg.sam_game_exe_path):
         cfg.sam_game_exe_path = str(path.parent / cfg.sam_game_exe_path)
 
+    from app.redaction import register_secrets
+
+    register_secrets(cfg.steam_api_key, cfg.telegram_bot_token)
     return cfg
