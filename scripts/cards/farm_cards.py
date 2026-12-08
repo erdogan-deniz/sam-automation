@@ -42,6 +42,7 @@ from app.sam import (
     kill_process,
     launch_game,
 )
+from app.sam.session_guard import SessionLost, require_session
 from app.steam import get_web_cookies, resolve_steam_id
 from app.validator import validate
 
@@ -78,6 +79,7 @@ def _open_next(
     while queue and len(active) < cfg.max_concurrent_games:
         appid, cnt = queue.popleft()
         time.sleep(_PAUSE_BETWEEN_GAMES)
+        require_session(cfg)
         try:
             proc = launch_game(cfg.sam_game_exe_path, appid)
         except RuntimeError as e:
@@ -186,6 +188,7 @@ def _farm_loop(
                         )
                 time.sleep(1.0)  # пауза между запросами
 
+                require_session(cfg)
                 if remaining == 0:
                     log.info("APP ID: %d — Card drops закончились", appid)
                     check_failures.pop(appid, None)
@@ -369,7 +372,11 @@ def main() -> int:
         pair for pair in games_with_drops if pair[0] not in excluded
     ]
     if games_with_drops:
-        return _farm_loop(games_with_drops, cfg, cookies, steam_id)
+        try:
+            return _farm_loop(games_with_drops, cfg, cookies, steam_id)
+        except SessionLost as exc:
+            log.error("Сбор прерван. %s", exc)
+            return 1
     return 0
 
 

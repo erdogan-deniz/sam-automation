@@ -117,3 +117,8 @@ def test_main_resolve_failure_exits_cleanly(monkeypatch) -> None:  # type: ignor
 
     assert exc.value.code == 1
     assert "validate" not in order  # до validate не дошли
+
+
+@pytest.fixture(autouse=True)
+def _local_session(monkeypatch):
+    monkeypatch.setattr(boost, "require_session", lambda *a, **kw: None)

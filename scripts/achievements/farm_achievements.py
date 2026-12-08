@@ -52,6 +52,7 @@ from app.sam import (
     prevent_idle_sleep,
     process_game,
 )
+from app.sam.session_guard import SessionLost, require_session
 from app.steam import resolve_steam_id
 from app.unlock_result import UnlockResult
 from app.validator import validate
@@ -107,6 +108,7 @@ def _process_one_game(
 
     Возвращает True если игра завершилась с ошибкой (SAMError или Exception).
     """
+    require_session(cfg, desktop=True)
     game_app = None
     try:
         game_app = session.add_and_open_game(game_id, timeout=cfg.load_timeout)
@@ -119,6 +121,7 @@ def _process_one_game(
             post_commit_delay=cfg.post_commit_delay,
             steam_path=getattr(cfg, "steam_path", ""),
         )
+        require_session(cfg, desktop=True)
         results.append(result)
 
         # Мягкая ошибка загрузки (skip_reason="error"/"retry") — НЕ исключение,
@@ -151,11 +154,12 @@ def _process_one_game(
             mark_done(game_id)
         return False
 
-    except (SAMTooManyErrors, SAMPickerBroken):
+    except (SAMTooManyErrors, SAMPickerBroken, SessionLost):
         # SAMPickerBroken — сломан Picker, а не игра: решает
         # _process_with_recovery (перезапуск, без записи в error.txt).
         raise
     except SAMGameNotOwned as e:
+        require_session(cfg, desktop=True)
         # Не ошибка и не успех: игры нет в библиотеке — в серию ошибок подряд
         # не идёт (иначе хвост all.txt из таких игр взводил аварийный стоп).
         log.info("APP STATUS: NOT OWNED — %s", e.message)
@@ -165,11 +169,13 @@ def _process_one_game(
         mark_not_owned(game_id)
         return False
     except SAMError as e:
+        require_session(cfg, desktop=True)
         reason = e.message if hasattr(e, "message") else str(e)
         log.warning("APP STATUS: ERROR — %s", reason)
         _fail_game(game_id, reason, e, tracker, results)
         return True
     except Exception as e:
+        require_session(cfg, desktop=True)
         # У части исключений pywinauto (ElementNotEnabled) str() пустой.
         reason = str(e) or type(e).__name__
         log.error("APP STATUS: ERROR — %s", reason, exc_info=True)
@@ -212,6 +218,7 @@ def _process_with_recovery(
                 picker.session, game_id, cfg, tracker, results, name
             )
         except SAMPickerBroken as e:
+            require_session(cfg, desktop=True)
             picker.breaks_in_row += 1
             # Сначала стоп: Picker сломан вообще — игру, на которой это
             # выяснилось, не обвиняем, следующий прогон повторит её.
@@ -384,6 +391,8 @@ def _report_result(
         head, ok = "прервано (Ctrl+C)", False
     elif status == "aborted":
         head, ok = "прервано (слишком много ошибок)", False
+    elif status == "session_lost":
+        head, ok = "прервано (потерян сеанс Steam или Windows)", False
     elif status == "picker_broken":
         head, ok = "прервано (SAM.Picker не восстанавливается)", False
     elif errors:
@@ -498,12 +507,16 @@ def main() -> int:
             sys.exit(1)
 
     validate(cfg)
-    _prepare_progress(args)
 
     if not check_steam_running():
         log.error("Steam клиент не запущен")
         sys.exit(1)
     log.info("Steam клиент запущен")
+    try:
+        require_session(cfg, desktop=True)
+    except SessionLost as e:
+        log.error("%s", e)
+        sys.exit(1)
 
     try:
         cfg.sam_game_exe_path = ensure_sam(cfg.sam_game_exe_path)
@@ -511,6 +524,7 @@ def main() -> int:
         log.error(str(e))
         sys.exit(1)
 
+    _prepare_progress(args)
     game_ids = load_game_ids(cfg)
     if not game_ids:
         from app.cache import ALL_IDS_FILE
@@ -583,6 +597,9 @@ def main() -> int:
     except SAMTooManyErrors:
         status = "aborted"
         log.error("Прервано. Перезапусти скрипт — продолжит с места остановки.")
+    except SessionLost as e:
+        status = "session_lost"
+        log.error("%s Текущая игра оставлена для повтора.", e)
     except _PickerUnrecoverable as e:
         status = "picker_broken"
         log.error("%s. Перезапусти скрипт — продолжит с места остановки.", e)

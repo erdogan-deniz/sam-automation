@@ -48,6 +48,7 @@ from app.sam import (
     kill_process,
     launch_games_staggered,
 )
+from app.sam.session_guard import require_session
 from app.steam import fetch_owned_games, resolve_steam_id
 from app.validator import validate
 
@@ -269,6 +270,7 @@ def _boost_loop(games: list[dict], cfg: Any, persist_done: bool = True) -> int:
         # пуст, значит каждый провал ушёл бы в skip — а skip, в отличие от done,
         # жёсткий и не самоисцеляется по API (зеркало RA-A для skip.txt).
         if persist_done and appid not in known_ids:
+            require_session(cfg)
             mark_playtime_skip(appid)
 
     log.info(SEPARATOR)
@@ -284,6 +286,7 @@ def _boost_loop(games: list[dict], cfg: Any, persist_done: bool = True) -> int:
     status = "ok"
     try:
         for i in range(0, total, cfg.playtime_concurrent_games):
+            require_session(cfg)
             batch = games[i : i + cfg.playtime_concurrent_games]
             games_with_names = [
                 (g["appid"], g.get("name", str(g["appid"]))) for g in batch
@@ -308,6 +311,7 @@ def _boost_loop(games: list[dict], cfg: Any, persist_done: bool = True) -> int:
                 on_failed=_skip_if_unknown,
             )
 
+            require_session(cfg)
             failed_skip = [a for a in failed if a not in known_ids]
             failed_retry = [a for a in failed if a in known_ids]
             if failed_skip:
@@ -403,6 +407,7 @@ def main() -> int:
         # инстанс сотрёт done.txt работающего (его resume) ещё ДО того, как сам
         # упрётся в лок. --list read-only — без лока и без сброса прогресса.
         try:
+            require_session(cfg)
             acquire_run_lock("playtime/boost")
         except RuntimeError as e:
             log.error(str(e))

@@ -124,6 +124,11 @@ its own hidden console. At the deadline Windows stops any processes still
 in that step's job. A time limit returns 124. Unfinished work can remain in
 the queue and later steps may not run. Check the logs before retrying.
 
+Cards, playtime and achievements check the local Steam account at work
+boundaries. Achievements also require an accessible Windows input desktop.
+A failed check stops that command so it can be retried after sign-in. These
+checks cannot detect every brief disconnect or confirm server-side playtime.
+
 ### Achievements (CLI)
 
 ```bash

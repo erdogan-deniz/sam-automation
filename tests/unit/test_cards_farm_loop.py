@@ -51,6 +51,7 @@ def _run(
 ) -> list[tuple[str, object]]:
     """Гоняет _farm_loop на фейках, возвращает список событий по порядку."""
     farm = _load()
+    farm.require_session = lambda cfg: None
     events: list[tuple[str, object]] = []
     scripts = {aid: deque(vals) for aid, vals in check_script.items()}
     kill_raises = kill_raises_for or set()
@@ -378,3 +379,24 @@ def test_no_cookie_refresh_when_check_ok() -> None:
     events = _run({222: [0]}, [(222, 2)])
 
     assert ("refresh", False) not in events
+
+
+def test_account_change_stops_before_launch(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    farm = _load()
+
+    def lost(cfg):
+        raise farm.SessionLost("changed")
+
+    monkeypatch.setattr(farm, "require_session", lost)
+    monkeypatch.setattr(farm.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        farm, "launch_game", lambda *a: pytest.fail("wrong account")
+    )
+    with pytest.raises(farm.SessionLost):
+        farm._open_next(
+            deque([(1, 2)]), {}, SimpleNamespace(max_concurrent_games=1), {}
+        )
