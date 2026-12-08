@@ -50,11 +50,14 @@ steam_api_key: "YOUR_API_KEY"
 steam_id:      "YOUR_STEAM_ID"
 ```
 
-## Upgrading to 1.21.0
+## Upgrading to 1.22.0
 
 Stop older runs and back up config.yaml and data before switching versions.
 Install the updated requirements in the environment you will use. Keep the
-existing config and progress files. Rebuild any saved wishlist cleanup list
+existing config and progress files. For optional QR sign-in, install Tcl/Tk
+with Python and follow the [sign-in instructions](#sign-in-to-steam-cm-with-a-qr-code).
+
+If upgrading from before 1.21.0, rebuild any saved wishlist cleanup list
 with a dry run before using --remove --saved.
 
 Windows encrypts existing session files on first use. Returning to an older
