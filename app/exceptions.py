@@ -22,6 +22,19 @@ class SAMGameError(SAMError):
         super().__init__(f"Game {game_id}: {message}")
 
 
+class SAMAchievementRejected(SAMGameError):
+    """SAM не смог выставить одно достижение и отменил всё сохранение.
+
+    Текст SAM: «An error occurred while setting the state for <ID>, aborting
+    store». Остальные достижения игры при этом не сохраняются, пока это не
+    будет снято с галочки.
+    """
+
+    def __init__(self, game_id: int, achievement_id: str, message: str) -> None:
+        self.achievement_id = achievement_id
+        super().__init__(game_id, message)
+
+
 class SAMGameNotOwned(SAMGameError):
     """SAM: «You don't own that game» — игры нет в библиотеке аккаунта.
 
