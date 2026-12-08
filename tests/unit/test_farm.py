@@ -169,7 +169,11 @@ def _capture_report(
     monkeypatch.setattr(
         farm, "send_telegram", lambda text, cfg: tg_msgs.append(text)
     )
-    farm._report_result(status, unlocked, errors, total, cfg=object())
+    code = farm._report_result(status, unlocked, errors, total, cfg=object())
+    expected = (
+        130 if status == "interrupted" else int(status != "ok" or errors > 0)
+    )
+    assert code == expected
     return toast_msgs[0], tg_msgs[0]
 
 

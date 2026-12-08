@@ -88,6 +88,34 @@ the license list before replacing the encrypted client session. Subsequent
 runs can reuse it without a saved password. Browser cookies stay separate.
 Unattended jobs never open this window.
 
+### Windows scheduled runs
+
+Use the project virtual environment. Check each plan first. The checks verify
+the config file exists and read command help without logging in or starting games.
+
+```powershell
+python scripts/night_run.py night --check
+python scripts/night_run.py recheck --check
+```
+
+Removing `--check` runs real operations on the configured account. The night
+plan adds demos and free content, farms cards, boosts playtime and fills the
+wishlist in sequence. The separate recheck plan runs achievements with
+`--retry-done`. Use an interactive Windows session for SAM. Checking the plan
+does not verify login, desktop availability or Steam connectivity.
+
+The two plans share a lock. Child processes receive closed standard input
+and use saved sessions without opening a browser or requesting a password.
+Each run writes a separate directory under `logs/night` or `--log-dir`.
+See `result.log` and each step's output and error files. A missing final
+`END` line means the runner did not record completion.
+
+The runner returns zero only when all steps succeed. Independent steps continue
+after a failure and the first nonzero code reaches Task Scheduler. An interrupt
+stops the plan with code 130. Cards, playtime and achievements also return a
+nonzero exit code for partial or interrupted runs when started directly.
+Installing the project does not create or enable a schedule.
+
 ### Achievements (CLI)
 
 ```bash

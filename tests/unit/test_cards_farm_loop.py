@@ -104,7 +104,8 @@ def _run(
         sam_game_exe_path="SAM.Game.exe",
         steam_id="76561190000000000",
     )
-    farm._farm_loop(games, cfg, {}, "76561190000000000")
+    code = farm._farm_loop(games, cfg, {}, "76561190000000000")
+    events.append(("exit", code))
     return events
 
 
@@ -257,6 +258,7 @@ def test_stall_giveup_does_not_mark_done_and_flags_toast() -> None:
     events = _run({111: stuck}, [(111, 5)], max_concurrent=1)
 
     done = [aid for (k, aid) in events if k == "done"]
+    assert ("exit", 1) in events
     assert 111 not in done  # застряла — не «выполнена»
     assert "Card farming завершён" != _last_toast(events)  # тост не «чистый»
 
@@ -278,6 +280,7 @@ def test_clean_completion_uses_plain_toast() -> None:
 
     done = {aid for (k, aid) in events if k == "done"}
     assert done == {111, 222}
+    assert ("exit", 0) in events
     assert _last_toast(events) == "Card farming завершён"
 
 
@@ -334,6 +337,7 @@ def test_interrupted_run_uses_interrupted_toast() -> None:
         interrupt_on_idle=True,
     )
 
+    assert ("exit", 130) in events
     assert "прерван" in _last_toast(events).lower()
     assert _last_toast(events) != "Card farming завершён"
 
@@ -365,6 +369,7 @@ def test_cookie_refresh_on_minus_one() -> None:
 
     assert ("refresh", False) in events  # обновление именно неинтерактивное
     assert ("done", 222) in events  # перечитанный 0 → помечен done
+    assert ("exit", 0) in events
     assert _last_toast(events) == "Card farming завершён"  # без «оговорок»
 
 

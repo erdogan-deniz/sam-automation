@@ -102,7 +102,7 @@ def _farm_loop(
     cfg: Any,
     cookies: dict[str, str],
     steam_id: str,
-) -> None:
+) -> int:
     """Fast-mode цикл фарма.
 
     Карта выдаётся сервером Steam в момент, когда аккаунт выходит из
@@ -280,9 +280,12 @@ def _farm_loop(
         log.info(SEPARATOR)
         toast("SAM Automation — Cards", "Card farming завершён")
         send_telegram("✅ Card farming завершён", cfg)
+    if interrupted:
+        return 130
+    return 1 if failed_launch or stalled or unverified else 0
 
 
-def main() -> None:
+def main() -> int:
     """Точка входа: запускает цикл фарма trading cards."""
     print()
     setup_logging(name="farm_cards", category="cards/farm_cards")
@@ -370,11 +373,12 @@ def main() -> None:
         pair for pair in games_with_drops if pair[0] not in excluded
     ]
     if games_with_drops:
-        _farm_loop(games_with_drops, cfg, cookies, steam_id)
+        return _farm_loop(games_with_drops, cfg, cookies, steam_id)
+    return 0
 
 
 if __name__ == "__main__":
     import argparse
 
     argparse.ArgumentParser(description=__doc__).parse_args()
-    main()
+    raise SystemExit(main())

@@ -356,7 +356,7 @@ def _log_summary(results: list[UnlockResult], errors: int) -> None:
 
 def _report_result(
     status: str, unlocked: int, errors: int, total: int, cfg
-) -> None:
+) -> int:
     """Честный финальный отчёт (лог + toast + Telegram).
 
     success-«✅ готово» только когда прогон дошёл до конца без ошибок. Ctrl+C
@@ -380,6 +380,9 @@ def _report_result(
     toast("SAM Automation — Achievements", f"{head}: {detail}")
     mark = "✅" if ok else "⚠️"
     send_telegram(f"{mark} Achievements — {head}: {detail}", cfg)
+    if status == "interrupted":
+        return 130
+    return 0 if ok else 1
 
 
 def _teardown_picker(proc) -> None:
@@ -404,7 +407,7 @@ def _teardown_picker(proc) -> None:
         log.exception("teardown: сбой kill_all_sam_games")
 
 
-def main() -> None:
+def main() -> int:
     """Точка входа: запускает цикл разблокировки достижений."""
     print()
     args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
@@ -548,8 +551,8 @@ def main() -> None:
     _log_summary(results, tracker.total_errors)
 
     unlocked = sum(1 for r in results if not r.skipped and not r.rejected)
-    _report_result(status, unlocked, tracker.total_errors, total, cfg)
+    return _report_result(status, unlocked, tracker.total_errors, total, cfg)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 
 from app.auth.jwt import _jwt_from_refresh_token
 
@@ -50,7 +51,7 @@ def get_web_cookies(
         _save_manual_cookie(cookies["steamLoginSecure"])
         return cookies
 
-    if not interactive:
+    if not interactive or os.environ.get("SAM_UNATTENDED") == "1":
         log.info(
             "Нет сохранённого cookie. Запусти скрипт интерактивно для входа."
         )

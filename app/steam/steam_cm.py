@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import urllib.request
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -506,7 +507,8 @@ def cm_session(
         логина (все причины уже залогированы `_cm_login` — просто проверь
         `if client is None`).
     """
-    # Сверка использует только кэш клиента, без запроса пароля и очистки токена.
+    # Без оператора не запрашиваем пароль или код и не удаляем кэш.
+    token_only = token_only or os.environ.get("SAM_UNATTENDED") == "1"
     client = (
         _cm_login(username, interactive=False, token_only=True)
         if token_only
