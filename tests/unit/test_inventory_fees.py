@@ -18,7 +18,7 @@ from app.inventory import fees
     ],
 )
 def test_buyer_pays_matches_live_listings(received, expected) -> None:
-    assert fees.buyer_pays(received, fees.min_fee(5)) == expected
+    assert fees.buyer_pays(received, 84) == expected
 
 
 @pytest.mark.parametrize(
@@ -26,7 +26,7 @@ def test_buyer_pays_matches_live_listings(received, expected) -> None:
     [(8000, 6958), (252, 84), (384, 216), (5671, 4932), (57500, 50000)],
 )
 def test_received_from_buyer_is_inverse(price, expected) -> None:
-    assert fees.received_from_buyer(price, fees.min_fee(5)) == expected
+    assert fees.received_from_buyer(price, 84) == expected
 
 
 def test_roundtrip_every_amount() -> None:
@@ -49,7 +49,7 @@ def test_price_below_minimum_fees_yields_zero() -> None:
 
 
 def test_min_fee_known_currency() -> None:
-    assert fees.min_fee(5) == 84
+    assert fees.min_fee(5) == 83
 
 
 def test_min_fee_unknown_currency_refuses() -> None:

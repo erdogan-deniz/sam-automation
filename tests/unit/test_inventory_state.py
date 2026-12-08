@@ -12,9 +12,11 @@ import app.inventory.state as st
 @pytest.fixture(autouse=True)
 def _dirs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(st, "_STATE_DIR", tmp_path)
+    monkeypatch.setattr(st, "SOLD_FILE", tmp_path / "sold.txt")
     monkeypatch.setattr(st, "LISTED_FILE", tmp_path / "listed.txt")
     monkeypatch.setattr(st, "PENDING_FILE", tmp_path / "pending.txt")
     monkeypatch.setattr(st, "GROUND_FILE", tmp_path / "ground.txt")
+    monkeypatch.setattr(st, "UNCERTAIN_FILE", tmp_path / "uncertain.txt")
     monkeypatch.setattr(st, "REFUSED_FILE", tmp_path / "refused.txt")
 
 

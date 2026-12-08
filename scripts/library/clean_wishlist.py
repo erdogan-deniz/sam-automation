@@ -23,13 +23,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import argparse
 import logging
-import os
 
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
-
-from app.cli import casefold_options
+from app.cli import casefold_options, interval_seconds, nonnegative_int
 from app.config import load_config
 from app.logging_setup import setup_logging
+from app.run_lock import library_lock
 from app.steam import resolve_steam_id
 from app.validator import validate
 from app.wishlist.clean import ALL_REASONS, REASONS, run
@@ -46,6 +44,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Реально удалить (по умолчанию — dry-run, только подсчёт)",
     )
+    parser.add_argument(
+        "--saved",
+        action="store_true",
+        help=(
+            "С --remove: удалить кандидатов из последнего dry-run, не "
+            "проверяя магазин заново (флаги причин при этом не действуют)"
+        ),
+    )
     reasons = parser.add_argument_group(
         "что удалять (без флагов — всё; флаги складываются)"
     )
@@ -60,13 +66,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--limit",
-        type=int,
+        type=nonnegative_int,
         default=None,
         help="Потолок числа удалений за прогон",
     )
     parser.add_argument(
         "--interval",
-        type=float,
+        type=interval_seconds,
         default=1.0,
         help="Пауза между удалениями в секундах (0 = максимальная скорость)",
     )
@@ -79,9 +85,17 @@ def _selected_reasons(args: argparse.Namespace) -> frozenset[str]:
     return chosen or ALL_REASONS
 
 
-def main() -> None:
-    args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
+def main() -> int:
+    parser = _build_parser()
+    args = parser.parse_args(casefold_options(sys.argv[1:]))
+    if args.saved and not args.remove:
+        parser.error("--saved действует только вместе с --remove")
 
+    with library_lock("wishlist"):
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     setup_logging(name="clean_wishlist", category="library/clean_wishlist")
     cfg = load_config()
 
@@ -96,7 +110,7 @@ def main() -> None:
 
     validate(cfg)
 
-    run(
+    return run(
         do_remove=args.remove,
         list_only=args.list,
         limit=args.limit,
@@ -104,8 +118,9 @@ def main() -> None:
         steam_id=cfg.steam_id,
         cfg=cfg,
         reasons=_selected_reasons(args),
+        use_saved=args.saved,
     )
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

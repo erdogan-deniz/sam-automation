@@ -59,6 +59,17 @@ def _find_child(parent, automation_id: str):
     return None
 
 
+def _find_achievement_listview(game_window):
+    """Список достижений окна SAM.Game (Tab → Pane → List) или None."""
+    tab = _find_child(game_window, "_MainTabControl")
+    if tab is None:
+        return None
+    page = _find_child(tab, "_AchievementsTabPage")
+    if page is None:
+        return None
+    return _find_child(page, _ACHIEVEMENT_LIST_ID)
+
+
 def _read_achievement_count(game_window) -> int | None:
     """Число строк (ListItem) в _AchievementListView.
 
@@ -69,13 +80,7 @@ def _read_achievement_count(game_window) -> int | None:
         int  — список найден (0 = пуст / нет достижений)
         None — контролы ещё не построились / UIA-ошибка (окно грузится)
     """
-    tab = _find_child(game_window, "_MainTabControl")
-    if tab is None:
-        return None
-    page = _find_child(tab, "_AchievementsTabPage")
-    if page is None:
-        return None
-    listview = _find_child(page, _ACHIEVEMENT_LIST_ID)
+    listview = _find_achievement_listview(game_window)
     if listview is None:
         return None
     try:

@@ -18,7 +18,10 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip check
 
       - name: Version consistency (VERSION == top CHANGELOG)
         run: python .github/scripts/check_version.py

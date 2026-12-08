@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes
 import logging
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -14,7 +15,12 @@ from pywinauto import Application
 
 from ..exceptions import SAMConnectionError, SAMLaunchError
 from .picker_session import PickerSession
-from .win32_utils import _get_sam_game_pids, _has_error_window, _kill_pid
+from .win32_utils import (
+    _get_sam_game_pids,
+    _has_error_window,
+    _kill_pid,
+    belongs_to,
+)
 
 log = logging.getLogger("sam_automation")
 
@@ -156,6 +162,7 @@ def launch_picker(
 
     try:
         proc = subprocess.Popen([str(picker)], cwd=str(picker.parent))
+        _pickers.append(proc)
     except OSError as e:
         raise SAMLaunchError(f"Не удалось запустить SAM.Picker.exe: {e}") from e
 
@@ -200,18 +207,17 @@ def kill_process(proc: subprocess.Popen) -> None:
             pass
 
 
-def kill_all_sam_games() -> None:
-    """Убивает ВСЕ процессы SAM.Game.exe по PID через Win32 API.
+# На Windows открытый дескриптор Picker сохраняет его PID после выхода.
+# Это позволяет опознать дочерние окна при завершении и после перезапуска.
+_pickers: list[subprocess.Popen] = []
 
-    Страховка при Ctrl+C во время staggered-запуска батча: часть процессов уже
-    стартовала, но ещё не попала в active вызывающего, поэтому обычный проход по
-    active их не тронет — они бы осиротели. run-lock гарантирует, что нет ДРУГОГО
-    нашего скрипта (farm/boost), поэтому живые SAM.Game.exe — это наши сироты.
-    ОГОВОРКА: вручную запущенный пользователем SAM.Game.exe run-lock НЕ исключает
-    — он тоже будет убит (на автомат-машине это приемлемо).
-    """
+
+def kill_all_sam_games() -> None:
+    """Закрывает только дочерние игры этого запуска и его Picker."""
+    parents = {os.getpid(), *(proc.pid for proc in _pickers)}
     for pid in _get_sam_game_pids():
-        _kill_pid(pid)
+        if belongs_to(pid, parents):
+            _kill_pid(pid)
 
 
 def prevent_idle_sleep() -> bool:

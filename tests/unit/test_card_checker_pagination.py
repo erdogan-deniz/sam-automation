@@ -338,3 +338,19 @@ def test_cap_warning_signals_incompleteness(
     assert any("неполн" in r.getMessage().lower() for r in caplog.records), (
         "warning на упоре должен сигналить о неполноте списка"
     )
+
+
+def test_same_size_pages_and_duplicate_game(monkeypatch):
+    pages = {
+        1: _page_with_game(111, 2),
+        2: _page_with_game(222, 3),
+        3: _page_with_game(111, 2, "again"),
+        4: _page_with_game(333, 4),
+    }
+    assert len(pages[1]) == len(pages[2]) == len(pages[4])
+    _install(monkeypatch, pages, {})
+    assert card_checker.fetch_games_with_card_drops({}, "1") == [
+        (111, 2),
+        (222, 3),
+        (333, 4),
+    ]

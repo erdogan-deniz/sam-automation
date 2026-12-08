@@ -34,6 +34,16 @@ def ids_file(tmp_path: Path) -> Callable[..., Path]:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_license_journal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Тесты не дописывают настоящий data/license_journal.jsonl."""
+    import app.free_games.journal as journal
+
+    monkeypatch.setattr(journal, "JOURNAL_FILE", tmp_path / "journal.jsonl")
+
+
+@pytest.fixture(autouse=True)
 def _no_real_sam_process_kills(monkeypatch: pytest.MonkeyPatch) -> None:
     """Тесты не видят и не убивают настоящие SAM.Game.exe.
 

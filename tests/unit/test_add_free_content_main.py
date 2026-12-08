@@ -221,3 +221,37 @@ def test_main_passes_selected_types_to_run(monkeypatch, argv, types) -> None:
     add_free.main()
 
     assert calls["run"]["types"] == frozenset(types)
+
+
+@pytest.mark.parametrize(
+    ("argv", "saved"), [(["--add"], False), (["--add", "--SAVED"], True)]
+)
+def test_main_wires_saved_into_run(monkeypatch, argv, saved) -> None:
+    calls = _stub_common(
+        monkeypatch, _cfg(steam_id=""), ["add_free_content.py", *argv]
+    )
+    monkeypatch.setattr(add_free, "validate", lambda c: None)
+
+    add_free.main()
+
+    assert calls["run"]["use_saved"] is saved
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--saved"], ["--add", "--saved", "--dlc"]],
+)
+def test_main_rejects_saved_where_it_would_be_ignored(
+    monkeypatch, argv
+) -> None:
+    # Без --add добавлять нечего, а флаги типов на готовый список не действуют.
+    calls = _stub_common(
+        monkeypatch, _cfg(steam_id=""), ["add_free_content.py", *argv]
+    )
+    monkeypatch.setattr(add_free, "validate", lambda c: None)
+
+    with pytest.raises(SystemExit) as exc:
+        add_free.main()
+
+    assert exc.value.code == 2
+    assert calls["run"] is None

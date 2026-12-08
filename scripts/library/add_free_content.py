@@ -14,6 +14,7 @@
     python scripts/library/add_free_content.py --add --dlc   # только DLC к своим играм
     python scripts/library/add_free_content.py --list        # показать candidates.txt
     python scripts/library/add_free_content.py --add --limit 100
+    python scripts/library/add_free_content.py --add --saved  # без обхода каталога
     python scripts/library/add_free_content.py --add --retry-errors
     python scripts/library/add_free_content.py --reset
 """
@@ -27,15 +28,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import argparse
 import logging
-import os
 
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
-
-from app.cli import casefold_options
+from app.cli import casefold_options, nonnegative_int
 from app.config import load_config
 from app.free_games import run
 from app.free_games import state as free_games_state
 from app.logging_setup import setup_logging
+from app.run_lock import library_lock
 from app.steam import resolve_steam_id
 from app.validator import validate
 from app.wishlist.content import ALL_TYPES, CONTENT_TYPES
@@ -51,6 +50,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--add",
         action="store_true",
         help="Реально добавить лицензии (по умолчанию — dry-run, только discover)",
+    )
+    parser.add_argument(
+        "--saved",
+        action="store_true",
+        help=(
+            "С --add: добавить из списка прошлого поиска, не обходя каталог "
+            "заново (флаги типов при этом не действуют)"
+        ),
     )
     types = parser.add_argument_group(
         "типы контента (без флагов — все; флаги складываются)"
@@ -79,7 +86,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--limit",
-        type=int,
+        type=nonnegative_int,
         default=None,
         help="Потолок числа добавлений за прогон",
     )
@@ -92,9 +99,19 @@ def _selected_types(args: argparse.Namespace) -> frozenset[str]:
     return chosen or ALL_TYPES
 
 
-def main() -> None:
-    args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
+def main() -> int:
+    parser = _build_parser()
+    args = parser.parse_args(casefold_options(sys.argv[1:]))
+    if args.saved and not args.add:
+        parser.error("--saved действует только вместе с --add")
+    if args.saved and any(getattr(args, t) for t in CONTENT_TYPES):
+        parser.error("--saved берёт готовый список, флаги типов не действуют")
 
+    with library_lock("licenses"):
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     setup_logging(name="add_free_content", category="library/add_free_content")
     cfg = load_config()
 
@@ -125,14 +142,15 @@ def main() -> None:
             free_games_state.clear_error_ids()
             log.info("Очищен error.txt (--retry-errors)")
 
-    run(
+    return run(
         do_add=args.add,
         list_only=args.list,
         limit=args.limit,
         cfg=cfg,
         types=_selected_types(args),
+        use_saved=args.saved,
     )
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

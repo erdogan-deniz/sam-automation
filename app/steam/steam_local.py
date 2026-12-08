@@ -95,7 +95,7 @@ def _extract_app_ids_from_vdf(content: str) -> list[int]:
                 # True и для юникод-«цифр» (², ①), на которых int() бросает
                 # ValueError и роняет чтение ВСЕЙ библиотеки.
                 if pending.isdecimal() and tuple(stack[-4:]) == _APPS_PATH:
-                    if pending not in seen:
+                    if int(pending) > 0 and pending not in seen:
                         seen.add(pending)
                         app_ids.append(int(pending))
                 stack.append(pending)

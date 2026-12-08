@@ -13,14 +13,32 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import psutil
 
+from app.id_file import _locked
+
 log = logging.getLogger("sam_automation")
 
-_PROJECT_ROOT = Path(__file__).parent.parent
-LOCK_FILE = _PROJECT_ROOT / "data" / ".sam_run.lock"
+LOCK_ROOT = Path.home() / "AppData" / "Local" / "sam-automation" / "locks"
+LOCK_FILE = LOCK_ROOT / "sam" / "owner"
+
+
+@contextmanager
+def library_lock(group: str) -> Iterator[None]:
+    """Один исполнитель на очередь во всех копиях проекта этого пользователя."""
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_locked(LOCK_ROOT / group, wait=False))
+        except OSError as exc:
+            raise SystemExit(
+                f"Очередь {group} занята или недоступна: {exc}"
+            ) from exc
+        yield
+
 
 # Бюджет ретраев захвата при контеншене за stale-лок: почти одновременные старты
 # могут по очереди мешать друг другу снять мёртвый токен (Windows sharing-
@@ -104,6 +122,17 @@ def _remove_stale_lock(expected: str) -> None:
 
 
 def acquire_run_lock(name: str) -> None:
+    # Сериализуем чтение, удаление устаревшего владельца и публикацию нового.
+    try:
+        with _locked(LOCK_FILE.parent):
+            _acquire(name)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Не удалось захватить блокировку SAM: {exc}"
+        ) from exc
+
+
+def _acquire(name: str) -> None:
     """Атомарно захватывает lock. Если другой farm/boost активен — RuntimeError.
 
     Args:
@@ -161,6 +190,11 @@ def acquire_run_lock(name: str) -> None:
 
 
 def release_run_lock() -> None:
+    with _locked(LOCK_FILE.parent):
+        _release()
+
+
+def _release() -> None:
     """Снимает lock ТОЛЬКО если он наш (совпадают PID и create_time).
 
     Чужой лок (перехваченный или созданный другим инстансом) не трогаем.

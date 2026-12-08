@@ -20,6 +20,7 @@ from app.steam.steam_api import (
     BASE_URL,
     _api_get,
     _RateLimitError,
+    _TransientNetworkError,
     fetch_owned_games,
 )
 from app.wishlist.content import ALL_TYPES, CONTENT_TYPES, label
@@ -33,6 +34,7 @@ _ITEMS_BATCH = 200
 _ITEMS_PROGRESS_EVERY = 100  # пачек между строками прогресса в логе
 # 429, не пережитый ретраем _api_get: пауза и повтор пачки. Живой прогон
 # 19.10.2026 (760 пачек) ловил 429 сотню раз, до 2-й попытки из 3.
+# Так же с сетевым сбоем: 17.11 и 29.11.2026 он ронял проверку на середине.
 _ITEMS_COOLDOWN = 30.0
 _ITEMS_COOLDOWNS = 3
 
@@ -65,7 +67,9 @@ def _fetch_universe_page(
     )
     data = _api_get(url)
     resp = data.get("response", {})
-    apps = resp.get("apps", [])
+    apps = resp.get("apps")
+    if not isinstance(apps, list):
+        raise RuntimeError("GetAppList не вернул каталог")
     appids = [int(a["appid"]) for a in apps if a.get("appid") is not None]
     have_more = bool(resp.get("have_more_results", False))
     next_last_appid = int(resp.get("last_appid", last_appid))
@@ -90,25 +94,30 @@ def discover_universe(
     out: list[int] = []
     last_appid = 0
     for _page in range(max_pages):
-        appids, have_more, last_appid = _fetch_universe_page(
+        appids, have_more, cursor = _fetch_universe_page(
             api_key, last_appid=last_appid, types=types
         )
-        if not appids:
-            break
         out.extend(appids)
         if not have_more:
-            break
-    return out
+            return list(dict.fromkeys(out))
+        if not appids or cursor <= last_appid:
+            raise RuntimeError(
+                "Не удалось получить следующую страницу каталога Steam"
+            )
+        last_appid = cursor
+    raise RuntimeError("Каталог Steam не дочитан до конца")
 
 
 def _get_items(url: str) -> dict:
-    """_api_get с паузой _ITEMS_COOLDOWN, если 429 пережил его ретраи."""
+    """_api_get с паузой _ITEMS_COOLDOWN, если 429 или сетевой сбой пережил
+    его ретраи."""
     for cooldown in range(_ITEMS_COOLDOWNS):
         try:
             return _api_get(url)
-        except _RateLimitError:
+        except (_RateLimitError, _TransientNetworkError) as e:
             log.warning(
-                "Steam GetItems: 429 не проходит — пауза %.0fс (%d/%d)",
+                "Steam GetItems: %s не проходит — пауза %.0fс (%d/%d)",
+                "429" if isinstance(e, _RateLimitError) else "сетевой сбой",
                 _ITEMS_COOLDOWN,
                 cooldown + 1,
                 _ITEMS_COOLDOWNS,
@@ -121,6 +130,7 @@ def _get_items(url: str) -> dict:
 class StoreFlags:
     """Что из кандидатов не идёт в вишлист по данным магазина."""
 
+    unknown: set[int] = field(default_factory=set)
     free: set[int] = field(default_factory=set)
     coming_soon: set[int] = field(default_factory=set)
     # DLC → его игра (related_items.parent_appid, живая проба 21.10.2026);
@@ -134,10 +144,10 @@ def fetch_store_flags(appids: list[int]) -> StoreFlags:
     Живая проба 19.10.2026: `is_free: true` стоит только у бесплатного (CS2,
     Dota 2, TF2), `is_coming_soon: true` — у не вышедшего (и в
     `release.is_coming_soon`); у прочих полей нет. Неизвестные магазину appid
-    не попадают ни туда, ни туда: их отсеет AddToWishlist как refused. Сбой
+    остаются в unknown до следующего поиска. Сбой
     запроса и ответ без store_items пробрасываются — см. discover_candidates.
     """
-    flags = StoreFlags()
+    flags = StoreFlags(unknown=set(appids))
     batches = range(0, len(appids), _ITEMS_BATCH)
     for n, start in enumerate(batches, 1):
         payload = {
@@ -159,6 +169,9 @@ def fetch_store_flags(appids: list[int]) -> StoreFlags:
             if it.get("appid") is None:
                 continue
             appid = int(it["appid"])
+            if appid <= 0 or it.get("success", 1) != 1:
+                continue
+            flags.unknown.discard(appid)
             if it.get("is_free"):
                 flags.free.add(appid)
             release = it.get("release") or {}
@@ -181,32 +194,21 @@ def fetch_wishlist_ids(steam_id: str) -> set[int]:
     снято вживую на 24 253 позициях, пагинация читателю не требуется."""
     url = f"{BASE_URL}/IWishlistService/GetWishlist/v1/?steamid={steam_id}"
     data = _api_get(url)
-    items = data.get("response", {}).get("items", [])
-    return {int(it["appid"]) for it in items if it.get("appid") is not None}
+    items = data.get("response", {}).get("items")
+    if not isinstance(items, list) or any(
+        not isinstance(it, dict) or not str(it.get("appid")).isdigit()
+        for it in items
+    ):
+        raise RuntimeError("Steam не подтвердил содержимое вишлиста")
+    return {int(it["appid"]) for it in items}
 
 
 def discover_candidates(
     *, api_key: str, steam_id: str, types: frozenset[str] = ALL_TYPES
 ) -> list[int]:
-    """Вселенная выбранных типов минус owned, wishlisted, бесплатное и не
-    вышедшее (B-14).
+    """Отбираем проверенные платные релизы вне библиотеки и вишлиста.
 
-    Решения владельца 19.10.2026: бесплатное в вишлист не идёт — его
-    забирает в библиотеку add_free_content.py; не вышедшее тоже не идёт. Ничем не
-    помечается, поэтому вышедшая игра попадёт в кандидаты следующего
-    прогона. Проверяется только то, что осталось после вычета
-    owned/wishlisted. Сбой проверки пробрасывается, как сбой universe:
-    иначе отсеиваемое попало бы в candidates и дальше в вишлист.
-
-    Устойчив к сбою owned/wishlisted: недоступны → просто не вычитаются
-    (WARNING в лог, лишнее появление отсеется как refused при add —
-    самозалечивание). Сбой universe (GetAppList) НЕ проглатывается —
-    пробрасывается как исключение. Живая находка 2026-07-19: транзиентный
-    SSL-обрыв GetAppList, тихо превращённый в "0 кандидатов", заставлял
-    orchestrate.discover() перезаписать честный, но реальный candidates.txt
-    (211032 записи) пустым списком — единственный сбой пагинации стирал весь
-    накопленный прогресс. Пробрасывая исключение, caller (run()) ловит его
-    честным status="error" и НЕ вызывает save_candidates() вовсе.
+    При недоступности исходных списков прерываем поиск до замены очереди.
     """
     universe = discover_universe(api_key, types=types)
     log.info(
@@ -215,21 +217,8 @@ def discover_candidates(
         len(universe),
     )
 
-    try:
-        owned = {g["appid"] for g in fetch_owned_games(api_key, steam_id)}
-    except Exception as e:
-        log.warning(
-            "Wishlist: GetOwnedGames не удался — owned не вычтен: %s", e
-        )
-        owned = set()
-
-    try:
-        wishlisted = fetch_wishlist_ids(steam_id)
-    except Exception as e:
-        log.warning(
-            "Wishlist: GetWishlist не удался — wishlisted не вычтен: %s", e
-        )
-        wishlisted = set()
+    owned = {g["appid"] for g in fetch_owned_games(api_key, steam_id)}
+    wishlisted = fetch_wishlist_ids(steam_id)
 
     candidates = [a for a in universe if a not in owned and a not in wishlisted]
     log.info(
@@ -240,7 +229,11 @@ def discover_candidates(
     )
 
     flags = fetch_store_flags(candidates)
-    skip = flags.free | flags.coming_soon
+    if flags.unknown:
+        log.warning(
+            "Пропущено без подтверждения магазина: %d", len(flags.unknown)
+        )
+    skip = flags.free | flags.coming_soon | flags.unknown
     candidates = [a for a in candidates if a not in skip]
     log.info(
         "Wishlist: минус бесплатное (%d) и не вышедшее (%d) — кандидатов: %d",

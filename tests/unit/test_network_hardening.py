@@ -100,7 +100,11 @@ def test_download_sam_zip_fetch_wraps_network_error(
     release = {
         "tag_name": "v1.0",
         "assets": [
-            {"name": "sam.zip", "browser_download_url": "http://x/sam.zip"}
+            {
+                "name": "SteamAchievementManager-v1.0.zip",
+                "browser_download_url": "https://github.com/gibbed/SteamAchievementManager/releases/download/v1.0/SteamAchievementManager-v1.0.zip",
+                "digest": "sha256:" + "0" * 64,
+            }
         ],
     }
 
@@ -108,7 +112,7 @@ def test_download_sam_zip_fetch_wraps_network_error(
         raise ConnectionResetError("reset")
 
     monkeypatch.setattr("urllib.request.urlopen", boom)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="reset"):
         sam_downloader.download_sam(str(tmp_path), release=release)
 
 

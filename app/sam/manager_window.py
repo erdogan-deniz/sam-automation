@@ -8,10 +8,16 @@ import time
 
 from pywinauto import Application, mouse
 
-from ..exceptions import SAMGameError, SAMGameNotOwned, SAMPickerBroken
+from ..exceptions import (
+    SAMAchievementRejected,
+    SAMGameError,
+    SAMGameNotOwned,
+    SAMPickerBroken,
+)
 from ..unlock_result import UnlockResult
+from .achievement_schema import achievement_labels
 from .sam_downloader import check_steam_running
-from .sam_status import _check_game_status
+from .sam_status import _check_game_status, _find_achievement_listview
 from .win32_utils import _dialog_text, _foreground_pid, _take_dialog
 
 log = logging.getLogger("sam_automation")
@@ -180,6 +186,14 @@ _cache = _ButtonCache()
 # Окно итога Commit (живьём 22.10.2026): «Information» — «Stored N achievements
 # and M statistics.»; сбой — «Error» с текстом причины.
 _STORED_RE = re.compile(r"stored\s+(\d+)\s+achievements", re.IGNORECASE)
+# Отказ на одном достижении (живьём 02.12.2026): SAM отменяет всё сохранение.
+_REJECTED_RE = re.compile(
+    r"setting the state for\s+([^\s,]+),?\s+aborting store", re.IGNORECASE
+)
+# Сколько отвергнутых достижений пропускаем в одной игре. Каждый круг — это
+# Unlock All и Commit заново, бесконечно крутиться нельзя.
+_MAX_REJECTED = 200
+_REJECT_REFRESH_WAIT = 1.0  # сек: SAM обновляет список после отказа
 _PROTECTED_TEXT = "protected achievement"
 _COMMIT_CONFIRM_TIMEOUT = 10.0  # сек на окно итога после Commit
 _DIALOG_SETTLE = 0.5  # сек без новых окон — защищённые достижения закрыты
@@ -220,7 +234,11 @@ def _await_stored(pid: int, game_id: int) -> int:
         match = _STORED_RE.search(text)
         if match:
             return int(match.group(1))
-        raise SAMGameError(game_id, f"SAM не сохранил: {text or title}")
+        reason = f"SAM не сохранил: {text or title}"
+        rejected = _REJECTED_RE.search(text)
+        if rejected:
+            raise SAMAchievementRejected(game_id, rejected.group(1), reason)
+        raise SAMGameError(game_id, reason)
     raise SAMGameError(game_id, "SAM не подтвердил сохранение")
 
 
@@ -258,6 +276,188 @@ def _click_refresh(game_window) -> bool:
 
 
 # ---------------------------------------------------------------------------
+#  Отказ SAM на одном достижении: снять галочку и сохранить остальные
+# ---------------------------------------------------------------------------
+
+
+def _labels_for(
+    game_id: int, api_name: str, steam_path: str = ""
+) -> tuple[set[str], set[str]]:
+    """Названия и описания достижения (все языки) из локальной схемы Steam."""
+    # Импорт здесь: пакет app.steam тянет gevent и Steam-клиент, а нужен он
+    # только на редком отказе SAM.
+    from ..steam.steam_registry import find_steam_path
+
+    return achievement_labels(
+        steam_path or find_steam_path(), game_id, api_name
+    )
+
+
+def _list_rows(game_window) -> list:
+    """Строки (ListItem) списка достижений в порядке окна; пусто — нет списка."""
+    listview = _find_achievement_listview(game_window)
+    if listview is None:
+        return []
+    try:
+        kids = listview.children()
+    except Exception:
+        return []
+    rows = []
+    for kid in kids:
+        try:
+            if kid.friendly_class_name() == "ListItem":
+                rows.append(kid)
+        except Exception:
+            continue
+    return rows
+
+
+def _read_table(game_window) -> list[tuple[str, str]]:
+    """(название, описание) каждой строки списка — один проход по окну."""
+    table = []
+    for row in _list_rows(game_window):
+        try:
+            kids = row.children()
+            desc = kids[1].window_text() if len(kids) > 1 else ""
+            table.append((row.window_text(), desc))
+        except Exception:
+            table.append(("", ""))
+    return table
+
+
+def _find_row_index(
+    table: list[tuple[str, str]], names: set[str], descs: set[str]
+) -> int | None:
+    """Номер строки с этим названием (и описанием, если оно известно).
+
+    Название в окне SAM зависит от языка, поэтому сверяемся со всеми языками;
+    описание отделяет достижения с одинаковым названием.
+    """
+    for index, (name, desc) in enumerate(table):
+        if name not in names:
+            continue
+        if descs and desc and desc not in descs:
+            continue
+        return index
+    return None
+
+
+def _count_locked(game_window) -> int | None:
+    """Сколько строк списка без галочки (закрытые достижения); None — неясно."""
+    listview = _find_achievement_listview(game_window)
+    if listview is None:
+        return None
+    try:
+        locked = 0
+        for row in listview.children():
+            if row.friendly_class_name() != "ListItem":
+                continue
+            if row.iface_toggle.CurrentToggleState == 0:
+                locked += 1
+        return locked
+    except Exception:
+        return None  # неполный подсчёт хуже, чем никакого
+
+
+def _uncheck_rows(game_window, skip: dict[int, str]) -> bool:
+    """Снимает галочки со строк по номерам (после Unlock All отмечены все).
+
+    Порядок строк при обновлении списка не меняется, поэтому номера
+    запоминаются один раз; название сверяется, чтобы не снять чужое.
+    """
+    rows = _list_rows(game_window)
+    for index, name in skip.items():
+        try:
+            row = rows[index]
+            if row.window_text() != name:
+                return False
+            if row.iface_toggle.CurrentToggleState == 1:
+                row.iface_toggle.Toggle()
+        except Exception as e:
+            log.warning("Галочка не снялась (строка %d): %s", index, e)
+            return False
+    return True
+
+
+def _next_skip(
+    game_window,
+    game_id: int,
+    error: SAMAchievementRejected,
+    rejected: list[str],
+    load_timeout: float,
+    table: list[tuple[str, str]],
+    steam_path: str = "",
+) -> tuple[int, str, list[tuple[str, str]]]:
+    """Можно ли продолжить после отказа SAM: (номер строки, название, таблица).
+
+    Продолжать нельзя, если это достижение уже пропускали (галочка не помогла),
+    если лимит кругов исчерпан, если его нет в схеме или в списке окна: честная
+    ошибка лучше, чем игра, записанная как сделанная. Бросает `error`.
+    """
+    if error.achievement_id in rejected or len(rejected) >= _MAX_REJECTED:
+        raise error
+    names, descs = _labels_for(game_id, error.achievement_id, steam_path)
+    if not names:
+        raise error
+    # SAM после отказа обновляет список: ждём, пока он загрузится заново
+    time.sleep(_REJECT_REFRESH_WAIT)
+    skip_reason, _ = _check_game_status(
+        game_window, timeout=max(load_timeout, _REFRESH_RECHECK_TIMEOUT)
+    )
+    if skip_reason:
+        raise error
+    table = table or _read_table(game_window)
+    index = _find_row_index(table, names, descs)
+    if index is None:
+        raise error
+    return index, table[index][0], table
+
+
+def _stored_across_rounds(
+    game_window,
+    load_timeout: float,
+    stored_last_round: int,
+    locked_after_first: int | None,
+) -> int:
+    """Сколько достижений открылось за все круги, а не за последний.
+
+    SAM пишет «Stored N» только про последний круг: выставленное в прошлых
+    кругах осталось в клиенте Steam и ушло на сервер вместе с ним. Честное
+    число — на сколько уменьшилось число закрытых строк списка с момента,
+    когда он обновился после первого отказа (не меньше правды: выставленное
+    до первого отказа сюда не попадает).
+    """
+    if locked_after_first is None:
+        return stored_last_round
+    time.sleep(_REJECT_REFRESH_WAIT)  # SAM обновляет список после Commit
+    _check_game_status(
+        game_window, timeout=max(load_timeout, _REFRESH_RECHECK_TIMEOUT)
+    )
+    locked_now = _count_locked(game_window)
+    if locked_now is None:
+        return stored_last_round
+    return max(stored_last_round, locked_after_first - locked_now)
+
+
+def _focus_game_window(game_window, pid: int, game_id: int) -> None:
+    """Поднимает окно SAM.Game и закрывает старое окно-сообщение.
+
+    Координатные клики попадают только в АКТИВНОЕ окно: если SAM.Game не в
+    фокусе (пользователь переключился, окно за другим), клики уходят в чужое
+    окно. Поднимаем окно и проверяем, что на переднем плане именно SAM.Game.
+    """
+    try:
+        game_window.set_focus()
+    except Exception as e:
+        log.warning("set_focus не удался: %s", e)
+    if _foreground_pid() != pid:
+        raise SAMGameError(
+            game_id, "окно SAM.Game не на переднем плане — клики не дойдут"
+        )
+    _take_dialog(pid)  # старое окно-сообщение перехватило бы клики
+
+
+# ---------------------------------------------------------------------------
 #  Основная функция обработки игры (fast path)
 # ---------------------------------------------------------------------------
 
@@ -267,6 +467,7 @@ def process_game(
     game_id: int,
     load_timeout: float = 10.0,
     post_commit_delay: float = 0.0,
+    steam_path: str = "",
 ) -> UnlockResult:
     """Unlock All → Commit Changes → Enter.
 
@@ -355,40 +556,75 @@ def process_game(
 
     # --- Всё ниже — чистые coordinate clicks, без UIA ---
 
-    # Координатные клики попадают только в АКТИВНОЕ окно: если SAM.Game не в
-    # фокусе (пользователь переключился, окно за другим), клики уходят в чужое
-    # окно. Поднимаем окно и проверяем, что на переднем плане именно SAM.Game.
     pid = game_window.process_id()
-    try:
-        game_window.set_focus()
-    except Exception as e:
-        log.warning("set_focus не удался: %s", e)
-    if _foreground_pid() != pid:
-        raise SAMGameError(
-            game_id, "окно SAM.Game не на переднем плане — клики не дойдут"
-        )
-    _take_dialog(pid)  # старое окно-сообщение перехватило бы клики
-
     wr = game_window.rectangle()
+    rejected: list[str] = []  # SAM не смог выставить: пропускаем, не копим
+    skip: dict[int, str] = {}  # номер строки → название: с них снимаем галочку
+    table: list[tuple[str, str]] = []  # (название, описание), читается раз
+    locked_after_first: int | None = None
+    while True:
+        _focus_game_window(game_window, pid, game_id)
 
-    # Unlock All
-    mouse.click(
-        coords=(wr.left + _cache.unlock_all_dx, wr.top + _cache.unlock_all_dy)
-    )
-    log.info("Unlock All")
-    protected = _close_protected_dialogs(pid, game_id)
-    if protected:
-        log.info("Защищённых достижений (SAM не меняет): %d", protected)
+        # Unlock All
+        mouse.click(
+            coords=(
+                wr.left + _cache.unlock_all_dx,
+                wr.top + _cache.unlock_all_dy,
+            )
+        )
+        log.info("Unlock All")
+        protected = _close_protected_dialogs(pid, game_id)
+        if protected:
+            log.info("Защищённых достижений (SAM не меняет): %d", protected)
+        if skip and not _uncheck_rows(game_window, skip):
+            raise SAMGameError(
+                game_id, "не удалось снять галочки с отвергнутых достижений"
+            )
 
-    # Commit Changes — итог читается из окна SAM, а не закрывается вслепую:
-    # done только по подтверждённому сохранению (unverified ≠ done).
-    mouse.click(coords=(wr.left + _cache.commit_dx, wr.top + _cache.commit_dy))
-    stored = _await_stored(pid, game_id)
+        # Commit Changes — итог читается из окна SAM, а не закрывается вслепую:
+        # done только по подтверждённому сохранению (unverified ≠ done).
+        mouse.click(
+            coords=(wr.left + _cache.commit_dx, wr.top + _cache.commit_dy)
+        )
+        try:
+            stored = _await_stored(pid, game_id)
+            break
+        except SAMAchievementRejected as e:
+            index, name, table = _next_skip(
+                game_window,
+                game_id,
+                e,
+                rejected,
+                load_timeout,
+                table,
+                steam_path,
+            )
+            if not rejected:
+                # Список уже обновлён: отсюда считаем, сколько откроется
+                locked_after_first = _count_locked(game_window)
+            rejected.append(e.achievement_id)
+            skip[index] = name
+            log.warning(
+                "SAM не выставил %s — снимаю галочку и сохраняю остальные (%d)",
+                e.achievement_id,
+                len(rejected),
+            )
 
     if post_commit_delay > 0:
         time.sleep(post_commit_delay)
 
+    if rejected:
+        stored = _stored_across_rounds(
+            game_window, load_timeout, stored, locked_after_first
+        )
     result.total = total
     result.newly_unlocked = stored
+    result.rejected = rejected
+    if rejected:
+        log.warning(
+            "Достижений, которые SAM не выставил: %d (%s)",
+            len(rejected),
+            ", ".join(rejected),
+        )
     log.info("APP STATUS: UNLOCK (+%d)", stored)
     return result

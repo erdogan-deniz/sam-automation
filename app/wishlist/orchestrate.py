@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from app.cookies import get_web_cookies
+from app.cookies import account_token, get_web_cookies
 from app.logging_setup import SEPARATOR
 from app.wishlist import discovery, report, state, wishlist_api
 from app.wishlist.content import ALL_TYPES
@@ -41,8 +41,12 @@ def discover(
     return candidates
 
 
+@state.batch_changes()
 def add(
     *,
+    steam_id: str,
+    candidates: list[int] | None = None,
+    retry_errors: bool = False,
     limit: int | None = None,
     interval: float = 1.0,
     types: frozenset[str] = ALL_TYPES,
@@ -56,10 +60,11 @@ def add(
     метит ВСЕ pending как error — там сессия внутри cm_session() ближе к
     per-run ресурсу, не хранится между запусками).
     """
-    candidates = state.load_candidates(types)
+    if candidates is None:
+        candidates = state.load_candidates(types)
     already_added = state.load_added_ids()
     already_refused = state.load_refused_ids()
-    already_error = state.load_error_ids()
+    already_error = set() if retry_errors else state.load_error_ids()
     pending = [
         a
         for a in candidates
@@ -78,7 +83,8 @@ def add(
     log.info("Добавление в вишлист: %d кандидатов", len(pending))
 
     cookies = get_web_cookies("", interactive=False)
-    if cookies is None:
+    access_token = account_token(cookies, steam_id)
+    if access_token is None:
         log.error("Steam: нет действующей веб-сессии — добавление невозможно")
         return wishlist_api.AddResult(auth_fail=True)
 
@@ -92,7 +98,6 @@ def add(
         else:
             state.mark_error(appid)
 
-    access_token = cookies["steamLoginSecure"].split("||", 1)[1]
     result = wishlist_api.add_pending(
         access_token, pending, interval=interval, persist=_persist
     )
@@ -108,9 +113,9 @@ def add(
         log.warning(
             "Wishlist: сессия истекла (401) — одна попытка обновить токен"
         )
-        cookies = get_web_cookies("", interactive=False)
-        if cookies is not None:
-            access_token = cookies["steamLoginSecure"].split("||", 1)[1]
+        cookies = get_web_cookies("", interactive=False, refresh=True)
+        access_token = account_token(cookies, steam_id)
+        if access_token is not None:
             retry = wishlist_api.add_pending(
                 access_token, remaining, interval=interval, persist=_persist
             )
@@ -121,19 +126,13 @@ def add(
             result.auth_fail = retry.auth_fail
         # else: остаётся auth_fail=True, remaining НЕ помечен error — resume подхватит
 
-    for appid in result.added:
-        state.mark_added(appid)
-    for appid in result.refused:
-        state.mark_refused(appid)
-    for appid in result.error:
-        state.mark_error(appid)
-
     return result
 
 
 def run(
     *,
     do_add: bool,
+    retry_errors: bool = False,
     list_only: bool,
     limit: int | None,
     interval: float,
@@ -141,7 +140,7 @@ def run(
     steam_id: str,
     cfg: Any,
     types: frozenset[str] = ALL_TYPES,
-) -> None:
+) -> int:
     """Точка входа: dry-run по умолчанию, реально добавляет только при do_add=True.
 
     types — типы контента из флагов CLI (B-14), по умолчанию все.
@@ -151,7 +150,7 @@ def run(
         for appid in listed_candidates:
             print(appid)
         log.info("Кандидатов в candidates.txt: %d", len(listed_candidates))
-        return
+        return 0
 
     status: Literal["ok", "interrupted", "error", "dry_run"] = "ok"
     candidates: list[int] = []
@@ -159,7 +158,14 @@ def run(
     try:
         candidates = discover(api_key=api_key, steam_id=steam_id, types=types)
         if do_add:
-            result = add(limit=limit, interval=interval, types=types)
+            result = add(
+                steam_id=steam_id,
+                candidates=candidates,
+                retry_errors=retry_errors,
+                limit=limit,
+                interval=interval,
+                types=types,
+            )
     except KeyboardInterrupt:
         status = "interrupted"
         log.info("Прервано (Ctrl+C).")
@@ -185,7 +191,7 @@ def run(
             # (BaseException) не должен пробрасываться из run() сырым
             # трейсбеком — статус уже честно посчитан (см. boost_playtime.py).
             log.exception("Не удалось сформировать финальный отчёт.")
-        return
+        return 0
 
     try:
         report.report_result(
@@ -198,3 +204,9 @@ def run(
         )
     except BaseException:
         log.exception("Не удалось сформировать финальный отчёт.")
+
+    return (
+        130
+        if status == "interrupted"
+        else int(status == "error" or bool(result.error or result.hit_wall))
+    )

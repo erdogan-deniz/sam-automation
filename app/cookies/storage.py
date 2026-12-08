@@ -8,7 +8,7 @@ import logging
 import time
 
 from app.auth._constants import _CRED_DIR
-from app.id_file import _atomic_write_text
+from app.auth.protected import ProtectionError, load_secret, save_secret
 
 log = logging.getLogger("sam_automation")
 
@@ -41,13 +41,15 @@ def _load_manual_cookie() -> dict | None:
     if not _MANUAL_COOKIE_FILE.exists():
         return None
     try:
-        val = _MANUAL_COOKIE_FILE.read_text(encoding="utf-8").strip()
+        val = load_secret(_MANUAL_COOKIE_FILE).strip()
         if "||" not in val or len(val.split("||", 1)[1]) < 100:
             return None  # не похоже на JWT формат
         if _jwt_expired(val):
             log.info("Сохранённый cookie истёк — нужен новый")
             return None
         return {"steamLoginSecure": val}
+    except ProtectionError:
+        raise
     except Exception:
         return None
 
@@ -61,11 +63,11 @@ def _save_manual_cookie(val: str) -> None:
     from urllib.parse import unquote
 
     val = unquote(val.strip())
-    _atomic_write_text(_MANUAL_COOKIE_FILE, val.strip())
+    save_secret(_MANUAL_COOKIE_FILE, val.strip())
     log.info("Cookie сохранён в %s", _MANUAL_COOKIE_FILE)
 
 
 def _save_remember_login(val: str) -> None:
     """Сохраняет steamRememberLogin токен в файл для web-обновления сессии."""
-    _atomic_write_text(_REMEMBER_LOGIN_FILE, val.strip())
+    save_secret(_REMEMBER_LOGIN_FILE, val.strip())
     log.debug("steamRememberLogin сохранён")

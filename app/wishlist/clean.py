@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
-from app.cookies import get_web_cookies
+from app.cookies import account_token, get_web_cookies
 from app.logging_setup import SEPARATOR
 from app.wishlist import clean_state, discovery, report, wishlist_api
 from app.wishlist import state as wishlist_state
@@ -46,7 +46,7 @@ def discover(
     if "unreleased" in reasons:
         chosen |= flags.coming_soon
     candidates = [a for a in wishlisted if a in chosen]
-    clean_state.save_candidates(candidates)
+    clean_state.save_candidates(candidates, steam_id=steam_id)
     log.info(
         "Wishlist: бесплатных %d, не вышедших %d — к удалению (%s): %d",
         len(flags.free),
@@ -57,12 +57,18 @@ def discover(
     return candidates
 
 
+@wishlist_state.batch_changes()
 def remove(
-    *, limit: int | None = None, interval: float = 1.0
+    *,
+    steam_id: str,
+    candidates: list[int] | None = None,
+    limit: int | None = None,
+    interval: float = 1.0,
 ) -> wishlist_api.AddResult:
     """Удаляет кандидатов по одному. AddResult.added здесь — удалённые."""
-    already = clean_state.load_removed_ids()
-    pending = [a for a in clean_state.load_candidates() if a not in already]
+    if candidates is None:
+        candidates = clean_state.load_candidates(steam_id=steam_id)
+    pending = candidates
     if limit is not None:
         pending = pending[:limit]
     if not pending:
@@ -73,17 +79,17 @@ def remove(
     log.info("Удаление из вишлиста: %d позиций", len(pending))
 
     cookies = get_web_cookies("", interactive=False)
-    if cookies is None:
+    access_token = account_token(cookies, steam_id)
+    if access_token is None:
         log.error("Steam: нет действующей веб-сессии — удаление невозможно")
         return wishlist_api.AddResult(auth_fail=True)
 
     def _persist(appid: int, outcome: str) -> None:
         # По мере решения каждого appid — переживает жёсткий килл процесса.
         if outcome == "added":
-            clean_state.mark_removed(appid)
             wishlist_state.unmark_added(appid)
+            clean_state.mark_removed(appid)
 
-    access_token = cookies["steamLoginSecure"].split("||", 1)[1]
     return wishlist_api.add_pending(
         access_token,
         pending,
@@ -102,22 +108,37 @@ def run(
     steam_id: str,
     cfg: Any,
     reasons: frozenset[str] = ALL_REASONS,
-) -> None:
-    """Точка входа: dry-run по умолчанию, удаляет только при do_remove=True."""
+    use_saved: bool = False,
+) -> int:
+    """Точка входа: dry-run по умолчанию, удаляет только при do_remove=True.
+
+    use_saved (только с do_remove): удалить кандидатов из последнего
+    dry-run (candidates.txt), не проверяя магазин заново — полная проверка
+    большого вишлиста занимает десятки минут и упирается в 429.
+    """
     if list_only:
         listed = clean_state.load_candidates()
         for appid in listed:
             print(appid)
         log.info("Кандидатов на удаление: %d", len(listed))
-        return
+        return 0
 
     status: Literal["ok", "interrupted", "error", "dry_run"] = "ok"
     candidates: list[int] = []
     result = wishlist_api.AddResult()
     try:
-        candidates = discover(steam_id=steam_id, reasons=reasons)
+        if use_saved:
+            candidates = clean_state.load_candidates(steam_id=steam_id)
+            log.info("Кандидаты из последнего dry-run: %d", len(candidates))
+        else:
+            candidates = discover(steam_id=steam_id, reasons=reasons)
         if do_remove:
-            result = remove(limit=limit, interval=interval)
+            result = remove(
+                steam_id=steam_id,
+                candidates=candidates,
+                limit=limit,
+                interval=interval,
+            )
     except KeyboardInterrupt:
         status = "interrupted"
         log.info("Прервано (Ctrl+C).")
@@ -156,3 +177,9 @@ def run(
         # Отчёт — терминальный шаг: Ctrl+C в этот момент не должен выйти
         # сырым трейсбеком, статус уже посчитан (как в orchestrate.run).
         log.exception("Не удалось сформировать финальный отчёт.")
+
+    return (
+        130
+        if status == "interrupted"
+        else int(status == "error" or bool(result.error or result.hit_wall))
+    )

@@ -207,3 +207,18 @@ def test_main_exits_honestly_if_session_still_dead_after_refresh(
         cards_farm.main()
 
     assert exc.value.code == 1  # честная ошибка, НЕ "всё уже собрано" (code 0)
+
+
+def test_excluded_games_are_not_launched(monkeypatch):
+    cfg = _cfg(steam_id="76561197960287930")
+    cfg.exclude_ids = [10]
+    _stub_discovery_deps(monkeypatch, cfg, [], [])
+    monkeypatch.setattr(
+        cards_farm, "fetch_games_with_card_drops", lambda *_: [(10, 1), (20, 2)]
+    )
+    seen = []
+    monkeypatch.setattr(
+        cards_farm, "_farm_loop", lambda games, *args: seen.extend(games)
+    )
+    cards_farm.main()
+    assert seen == [(20, 2)]

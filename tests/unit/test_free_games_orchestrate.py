@@ -19,6 +19,11 @@ def _patch_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(state_mod, "ADDED_FILE", tmp_path / "added.txt")
     monkeypatch.setattr(state_mod, "REFUSED_FILE", tmp_path / "refused.txt")
     monkeypatch.setattr(state_mod, "ERROR_FILE", tmp_path / "error.txt")
+    # Библиотека по умолчанию: папка Steam есть, в ней одно постороннее приложение.
+    monkeypatch.setattr(orch, "find_steam_path", lambda: "C:/steam")
+    monkeypatch.setattr(
+        orch, "expand_packages_to_apps", lambda _p, _k: [999999]
+    )
 
 
 class _FakeClient:
@@ -238,7 +243,7 @@ def test_add_no_pending_returns_empty_without_cm_login(
     assert result == orch.licenses.AddResult()
 
 
-def test_add_cm_login_failed_marks_all_pending_as_error(
+def test_add_cm_login_failed_does_not_persist_candidates_as_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _patch_state(monkeypatch, tmp_path)
@@ -247,8 +252,27 @@ def test_add_cm_login_failed_marks_all_pending_as_error(
 
     result = orch.add()
 
-    assert result.error == [1, 2]
-    assert state_mod.load_error_ids() == {1, 2}
+    assert result.error == [1, 2]  # в отчёте они есть
+    assert state_mod.load_error_ids() == set()  # но терминально не помечены
+
+
+def test_add_passes_free_journal_to_add_licenses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1])
+    monkeypatch.setattr(orch, "cm_session", _fake_cm_session(_FakeClient({})))
+    seen: dict = {}
+
+    def fake_add_licenses(client, appids, **kw):
+        seen.update(kw)
+        return orch.licenses.AddResult()
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", fake_add_licenses)
+
+    orch.add()
+
+    assert seen["journal"].source == "free"
 
 
 def test_add_wires_working_persist_callback_to_add_licenses(
@@ -496,6 +520,37 @@ def test_run_add_discover_exception_reports_error_without_calling_add(
     assert captured["added"] == 0
 
 
+def test_run_add_stop_reasons_reach_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(orch, "discover", lambda **_k: [1, 2])
+    monkeypatch.setattr(
+        orch,
+        "add",
+        lambda **_k: orch.licenses.AddResult(
+            deferred=[1, 2], stalled=True, no_grant=True, rate_limited=True
+        ),
+    )
+
+    captured = {}
+    monkeypatch.setattr(
+        orch.report, "report_result", lambda **kw: captured.update(kw)
+    )
+
+    orch.run(
+        do_add=True,
+        list_only=False,
+        limit=None,
+        cfg=SimpleNamespace(),
+    )
+
+    assert captured["stalled"] is True
+    assert captured["no_grant"] is True
+    assert captured["rate_limited"] is True
+    assert captured["deferred"] == 2
+
+
 # ── report.report_result переживает BaseException (аудит 2026-08-10) ───────
 # Найдено формальным аудитом: голый top-level report.report_result(...) не
 # обёрнут в try/except — третий Ctrl+C (BaseException) ровно на этапе отчёта
@@ -543,3 +598,121 @@ def test_run_dry_run_report_result_raises_does_not_crash(
         limit=None,
         cfg=SimpleNamespace(),
     )  # не должно поднять исключение
+
+
+# ── --saved: добавление из найденного списка, без обхода каталога ───────────
+# Обход каталога игр — это сотни запросов GetItems; раз в час он не нужен.
+
+
+def test_run_saved_adds_without_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+
+    def _boom(**_k):
+        raise AssertionError("discover не должен вызываться с --saved")
+
+    monkeypatch.setattr(orch, "discover", _boom)
+    seen: dict = {}
+    monkeypatch.setattr(
+        orch,
+        "add",
+        lambda **kw: seen.update(kw) or orch.licenses.AddResult(added=[1]),
+    )
+    captured: dict = {}
+    monkeypatch.setattr(
+        orch.report, "report_result", lambda **kw: captured.update(kw)
+    )
+
+    orch.run(
+        do_add=True,
+        list_only=False,
+        limit=7,
+        cfg=SimpleNamespace(),
+        use_saved=True,
+    )
+
+    assert seen == {"limit": 7}
+    assert captured["status"] == "ok"
+    assert captured["added"] == 1
+
+
+def test_add_does_not_ask_for_what_is_in_the_library(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Живой случай 01.12.2026: вход в discover не удался, owned не вычелся, и
+    # add запросил уже имеющееся — Steam отвечал на такие «выдано»/«отказ».
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1, 2, 3, 4])
+    monkeypatch.setattr(
+        orch, "cm_session", _fake_cm_session(_FakeClient({100: object()}))
+    )
+    monkeypatch.setattr(
+        orch,
+        "expand_packages_to_apps",
+        lambda _p, packages: [1, 3] if packages == {100} else [999999],
+    )
+    captured: dict = {}
+
+    def fake_add_licenses(client, appids, **_k):
+        captured["appids"] = appids
+        return orch.licenses.AddResult()
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", fake_add_licenses)
+
+    orch.add(limit=1)
+
+    assert captured["appids"] == [2]  # limit — после вычета имеющегося
+
+
+def test_add_with_nothing_left_requests_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1, 2])
+    monkeypatch.setattr(orch, "cm_session", _fake_cm_session(_FakeClient({})))
+    monkeypatch.setattr(orch, "expand_packages_to_apps", lambda _p, _k: [1, 2])
+
+    def _boom(*_a, **_k):
+        raise AssertionError("запрашивать нечего")
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", _boom)
+
+    assert orch.add() == orch.licenses.AddResult()
+
+
+def test_add_without_steam_folder_does_not_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1])
+    monkeypatch.setattr(orch, "find_steam_path", lambda: None)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("без вычета имеющегося входить незачем")
+
+    monkeypatch.setattr(orch, "cm_session", _boom)
+
+    with pytest.raises(RuntimeError, match="Папка Steam не найдена"):
+        orch.add()
+
+
+def test_add_with_unknown_library_does_not_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.save_candidates([1])
+    monkeypatch.setattr(orch, "cm_session", _fake_cm_session(_FakeClient({})))
+    monkeypatch.setattr(orch, "expand_packages_to_apps", lambda _p, _k: [])
+
+    def _boom(*_a, **_k):
+        raise AssertionError("библиотека неизвестна — запрашивать нельзя")
+
+    monkeypatch.setattr(orch.licenses, "add_licenses", _boom)
+
+    # Не исключение: ночной цикл останавливается на трейсбеке, а список
+    # лицензий иногда не приходит разово (01.12.2026, 2 входа из 4).
+    result = orch.add()
+
+    assert result.error == [1]
+    assert state_mod.load_error_ids() == set()

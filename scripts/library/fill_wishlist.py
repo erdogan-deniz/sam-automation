@@ -31,13 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import argparse
 import logging
-import os
 
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
-
-from app.cli import casefold_options
+from app.cli import casefold_options, interval_seconds, nonnegative_int
 from app.config import load_config
 from app.logging_setup import setup_logging
+from app.run_lock import library_lock
 from app.steam import resolve_steam_id
 from app.validator import validate
 from app.wishlist import run
@@ -81,13 +79,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--limit",
-        type=int,
+        type=nonnegative_int,
         default=None,
         help="Потолок числа добавлений за прогон",
     )
     parser.add_argument(
         "--interval",
-        type=float,
+        type=interval_seconds,
         default=1.0,
         help="Пауза между добавлениями в секундах (0 = максимальная скорость)",
     )
@@ -100,9 +98,14 @@ def _selected_types(args: argparse.Namespace) -> frozenset[str]:
     return chosen or ALL_TYPES
 
 
-def main() -> None:
+def main() -> int:
     args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
 
+    with library_lock("wishlist"):
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     setup_logging(name="fill_wishlist", category="library/fill_wishlist")
     cfg = load_config()
 
@@ -123,16 +126,13 @@ def main() -> None:
             "игнорируются"
         )
 
-    if not args.list:
-        if args.reset:
-            wishlist_state.clear_state()
-            log.info("Сброшено resume-состояние (--reset)")
-        if args.retry_errors:
-            wishlist_state.clear_error_ids()
-            log.info("Очищен error.txt (--retry-errors)")
+    if args.reset and not args.list:
+        wishlist_state.clear_state()
+        log.info("Сброшено resume-состояние (--reset)")
 
-    run(
+    return run(
         do_add=args.add,
+        retry_errors=args.retry_errors,
         list_only=args.list,
         limit=args.limit,
         interval=args.interval,
@@ -144,4 +144,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

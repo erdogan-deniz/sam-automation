@@ -20,13 +20,9 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import os
 import urllib.request
 from collections.abc import Callable, Iterator
 from typing import Any
-
-# steam использует protobuf 3.x API; при наличии protobuf 4.x нужен python-режим
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 log = logging.getLogger("sam_automation")
 
@@ -171,8 +167,6 @@ def _login_saved_with_2fa(
 
 # Публичный API модуля
 # Внутренние зависимости read_steam_cm_app_ids
-# E402 ниже подавлен намеренно: импорты идут после os.environ выше
-# (protobuf-режим должен быть выставлен до загрузки библиотеки steam).
 from app.auth import (  # noqa: E402
     _CRED_DIR,
     _JWT_REFRESH_CLIENT_FILE,
@@ -191,9 +185,12 @@ from app.auth import (  # noqa: E402
 from app.cookies import get_web_cookies  # noqa: F401, E402
 
 from .packageinfo import expand_packages_to_apps  # noqa: E402
+from .packet_reader import fix_packet_reader  # noqa: E402
 
 
-def _cm_login(username: str, *, interactive: bool = True) -> Any:
+def _cm_login(
+    username: str, *, interactive: bool = True, token_only: bool = False
+) -> Any:
     """Логинится в Steam CM (JWT → сохранённый пароль → RSA → интерактив).
 
     Возвращает живой ПОДКЛЮЧЁННЫЙ SteamClient с заполненным `.licenses` при
@@ -230,6 +227,7 @@ def _cm_login(username: str, *, interactive: bool = True) -> Any:
         return None
 
     client = SteamClient()
+    fix_packet_reader(getattr(client, "connection", None))
     client.set_credential_location(str(_CRED_DIR))
     try:
         # Регистрируем слушатель ДО login — иначе race condition
@@ -249,7 +247,7 @@ def _cm_login(username: str, *, interactive: bool = True) -> Any:
             return None  # таймаут истёк
 
         # Пробуем загрузить сохранённые данные с диска
-        saved = _load_session()
+        saved = None if token_only else _load_session()
         saved_username = (
             saved[0]
             if saved
@@ -268,14 +266,22 @@ def _cm_login(username: str, *, interactive: bool = True) -> Any:
             refresh_token = _load_refresh_token(_JWT_REFRESH_CLIENT_FILE)
             if refresh_token:
                 result = _cm_login_with_jwt(
-                    client, saved_username, refresh_token, _CONNECT_TIMEOUT
+                    client,
+                    saved_username,
+                    refresh_token,
+                    _CONNECT_TIMEOUT,
+                    forget_invalid=not token_only,
                 )
                 if result == EResult.OK:
                     log.info("Steam CM: вход через JWT (%s)", saved_username)
-                else:
+                elif not token_only:
                     log.debug(
                         "Steam CM: JWT не принят (%s), пробую пароль", result
                     )
+
+        if token_only and result != EResult.OK:
+            client.disconnect()
+            return None
 
         if result != EResult.OK and saved:
             saved_username, saved_password = saved
@@ -465,7 +471,7 @@ def _cm_login(username: str, *, interactive: bool = True) -> Any:
 
 @contextlib.contextmanager
 def cm_session(
-    username: str = "", *, interactive: bool = True
+    username: str = "", *, interactive: bool = True, token_only: bool = False
 ) -> Iterator[Any]:
     """Контекст-менеджер живой сессии Steam CM.
 
@@ -487,7 +493,12 @@ def cm_session(
         логина (все причины уже залогированы `_cm_login` — просто проверь
         `if client is None`).
     """
-    client = _cm_login(username, interactive=interactive)
+    # Сверка использует только кэш клиента, без запроса пароля и очистки токена.
+    client = (
+        _cm_login(username, interactive=False, token_only=True)
+        if token_only
+        else _cm_login(username, interactive=interactive)
+    )
     try:
         yield client
     finally:

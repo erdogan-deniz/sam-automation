@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import time
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -20,6 +21,7 @@ from .jwt import (
     _load_refresh_token,
     _save_jwt_refresh,
 )
+from .protocol import register_auth_messages
 from .totp import _compute_steam_totp
 
 log = logging.getLogger("sam_automation")
@@ -126,6 +128,8 @@ def _jwt_web_cookies(
     try:
         from steam.client import SteamClient
         from steam.enums import EResult
+
+        register_auth_messages()
     except ImportError:
         log.warning("IAuthService: steam библиотека недоступна")
         return None
@@ -205,6 +209,12 @@ def _jwt_web_cookies(
         request_id = b.request_id
         steamid = str(b.steamid)
         interval = max(b.interval or 5.0, 1.0)
+        begun_at = time.monotonic()
+        log.debug(
+            "IAuthService: Begin OK, подтверждения=%s, interval=%s",
+            [int(c.confirmation_type) for c in b.allowed_confirmations],
+            interval,
+        )
 
         # ── Шаг 4: Steam Guard (2FA) по типам allowed_confirmations ──
         # _guard_action различает код (email/TOTP) и внешнее подтверждение
@@ -295,7 +305,14 @@ def _jwt_web_cookies(
             if poll is None:
                 continue
             if poll.header.eresult != EResult.OK:
-                log.debug("IAuthService: poll eresult=%s", poll.header.eresult)
+                log.debug(
+                    "IAuthService: poll eresult=%s (%s) через %.0f с "
+                    "после Begin, попытка %d",
+                    poll.header.eresult,
+                    poll.header.error_message,
+                    time.monotonic() - begun_at,
+                    _attempt + 1,
+                )
                 break
             p = poll.body
             if p.access_token:
@@ -353,9 +370,11 @@ def _rsa_jwt_login(
         username, password, for_steam_client=True, _outcome=outcome
     )
     if not cookies:
-        if outcome and getattr(outcome[-1], "name", None) == "InvalidPassword":
-            from steam.enums import EResult
+        from steam.enums import EResult
 
+        # header.eresult у живого Steam — обычный int, не EResult; IntEnum
+        # сравнивается с int, поэтому проверка работает для обоих видов.
+        if outcome and outcome[-1] == EResult.InvalidPassword:
             return EResult.InvalidPassword
         return None
     refresh_token = cookies.get("refresh_token")

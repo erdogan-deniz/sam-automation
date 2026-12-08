@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 
 from app.auth.jwt import _jwt_from_refresh_token
@@ -21,7 +23,9 @@ from .web_refresh import _web_refresh
 log = logging.getLogger("sam_automation")
 
 
-def get_web_cookies(username: str, *, interactive: bool = True) -> dict | None:
+def get_web_cookies(
+    username: str, *, interactive: bool = True, refresh: bool = False
+) -> dict | None:
     """Возвращает JWT-куки веб-сессии Steam Community.
 
     Порядок попыток (все автоматические, без ввода данных):
@@ -31,7 +35,7 @@ def get_web_cookies(username: str, *, interactive: bool = True) -> dict | None:
       4. Браузер (один раз, потом пп. 1-3 работают автоматически)
     """
     # 1. Действующий сохранённый token
-    cookies = _load_manual_cookie()
+    cookies = None if refresh else _load_manual_cookie()
     if cookies:
         return cookies
 
@@ -57,4 +61,35 @@ def get_web_cookies(username: str, *, interactive: bool = True) -> dict | None:
     if cookies:
         return cookies
 
+    return None
+
+
+def account_token(cookies: dict | None, steam_id: str) -> str | None:
+    """Сверяем ID в cookie и в самом токене. Подпись проверяет Steam."""
+    value = (cookies or {}).get("steamLoginSecure")
+    if not isinstance(value, str) or not steam_id or not steam_id.isdecimal():
+        return None
+    owner, _, token = value.partition("||")
+    try:
+        header, payload, signature = token.split(".")
+        claims = json.loads(
+            base64.b64decode(
+                payload + "=" * (-len(payload) % 4),
+                altchars=b"-_",
+                validate=True,
+            )
+        )
+    except (ValueError, UnicodeError):
+        return None
+    if (
+        header
+        and signature
+        and owner == steam_id
+        and isinstance(claims, dict)
+        and str(claims.get("sub")) == steam_id
+    ):
+        return token
+    log.error(
+        "Аккаунт веб-сессии Steam не совпадает с настройками или токен повреждён"
+    )
     return None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.steam.steam_api import _TransientNetworkError
 from app.wishlist import discovery
 
 _REAL_FETCH_STORE_FLAGS = discovery.fetch_store_flags
@@ -108,7 +109,7 @@ def test_discover_universe_passes_types_to_every_page(monkeypatch) -> None:
 
     monkeypatch.setattr(discovery, "_fetch_universe_page", fake_page)
     games = frozenset({"games"})
-    assert discovery.discover_universe("key", types=games) == [1, 1]
+    assert discovery.discover_universe("key", types=games) == [1]
     assert seen == [games, games]
 
 
@@ -121,16 +122,12 @@ def test_discover_universe_empty_types_skips_applist(monkeypatch) -> None:
     assert discovery.discover_universe("k", types=frozenset()) == []
 
 
-def test_fetch_universe_page_missing_response_returns_empty(
+def test_fetch_universe_page_missing_response_raises(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(discovery, "_api_get", lambda url: {})
-    appids, have_more, last_appid = discovery._fetch_universe_page(
-        "key", last_appid=0
-    )
-    assert appids == []
-    assert have_more is False
-    assert last_appid == 0
+    with pytest.raises(RuntimeError):
+        discovery._fetch_universe_page("key", last_appid=0)
 
 
 # ── discover_universe: пагинация до конца или max_pages ─────────────────────
@@ -174,8 +171,8 @@ def test_discover_universe_stops_on_empty_page(monkeypatch) -> None:
             "response": {"apps": [], "have_more_results": True, "last_appid": 0}
         },
     )
-    out = discovery.discover_universe("key")
-    assert out == []
+    with pytest.raises(RuntimeError):
+        discovery.discover_universe("key")
 
 
 def test_discover_universe_respects_max_pages_on_stuck_cursor(
@@ -193,8 +190,8 @@ def test_discover_universe_respects_max_pages_on_stuck_cursor(
             }
         },
     )
-    out = discovery.discover_universe("key", max_pages=3)
-    assert out == [1, 1, 1]  # 3 страницы, затем max_pages останавливает
+    with pytest.raises(RuntimeError):
+        discovery.discover_universe("key", max_pages=3)
 
 
 # ── fetch_store_flags: GetItems пачками → бесплатное и не вышедшее ───────
@@ -298,6 +295,38 @@ def test_fetch_store_flags_cools_down_after_rate_limit(monkeypatch) -> None:
     assert sleeps == [discovery._ITEMS_COOLDOWN]
 
 
+def test_fetch_store_flags_cools_down_after_network_error(monkeypatch) -> None:
+    # Живой прогон 29.11.2026: сетевой сбой пережил ретраи _api_get (паузы по
+    # 2 с) на 60-й тысяче из 93 583 и уронил весь discover.
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def flaky(url: str) -> dict:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _TransientNetworkError("WinError 10054")
+        return {"response": {"store_items": [{"appid": 1, "is_free": True}]}}
+
+    monkeypatch.setattr(discovery, "_api_get", flaky)
+    monkeypatch.setattr(discovery.time, "sleep", sleeps.append)
+
+    assert _REAL_FETCH_STORE_FLAGS([1]).free == {1}
+    assert sleeps == [discovery._ITEMS_COOLDOWN]
+
+
+def test_fetch_store_flags_gives_up_on_dead_network(monkeypatch) -> None:
+    sleeps: list[float] = []
+
+    def always_down(url: str) -> dict:
+        raise _TransientNetworkError("WinError 10054")
+
+    monkeypatch.setattr(discovery, "_api_get", always_down)
+    monkeypatch.setattr(discovery.time, "sleep", sleeps.append)
+    with pytest.raises(_TransientNetworkError):
+        _REAL_FETCH_STORE_FLAGS([1])
+    assert sleeps == [discovery._ITEMS_COOLDOWN] * discovery._ITEMS_COOLDOWNS
+
+
 def test_fetch_store_flags_gives_up_after_cooldowns(monkeypatch) -> None:
     def always_429(url: str) -> dict:
         raise discovery._RateLimitError("429", None)
@@ -333,12 +362,17 @@ def test_fetch_wishlist_ids_parses_items(monkeypatch) -> None:
             }
         },
     )
-    assert discovery.fetch_wishlist_ids("76561198190468628") == {1200, 730}
+    assert discovery.fetch_wishlist_ids("76561197960265771") == {1200, 730}
 
 
 def test_fetch_wishlist_ids_empty_response(monkeypatch) -> None:
     monkeypatch.setattr(discovery, "_api_get", lambda url: {"response": {}})
-    assert discovery.fetch_wishlist_ids("76561198190468628") == set()
+    with pytest.raises(RuntimeError):
+        discovery.fetch_wishlist_ids("76561197960265771")
+    monkeypatch.setattr(
+        discovery, "_api_get", lambda url: {"response": {"items": []}}
+    )
+    assert discovery.fetch_wishlist_ids("76561197960265771") == set()
 
 
 # ── discover_candidates: universe − owned − wishlisted, устойчиво к сбоям ──
@@ -358,7 +392,7 @@ def test_discover_candidates_subtracts_owned_and_wishlisted(
     monkeypatch.setattr(discovery, "fetch_wishlist_ids", lambda _sid: {3})
 
     out = discovery.discover_candidates(
-        api_key="key", steam_id="76561198190468628"
+        api_key="key", steam_id="76561197960265771"
     )
     assert out == [1, 4, 5]
 
@@ -376,7 +410,7 @@ def test_discover_candidates_passes_types_to_universe(monkeypatch) -> None:
 
     discovery.discover_candidates(
         api_key="key",
-        steam_id="76561198190468628",
+        steam_id="76561197960265771",
         types=frozenset({"software"}),
     )
     assert captured["types"] == frozenset({"software"})
@@ -450,11 +484,11 @@ def test_discover_candidates_universe_failure_propagates(
     monkeypatch.setattr(discovery, "discover_universe", _boom)
     with pytest.raises(RuntimeError, match="Steam API вернул 500"):
         discovery.discover_candidates(
-            api_key="key", steam_id="76561198190468628"
+            api_key="key", steam_id="76561197960265771"
         )
 
 
-def test_discover_candidates_owned_failure_still_returns_candidates(
+def test_discover_candidates_owned_failure_preserves_queue(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
@@ -467,13 +501,13 @@ def test_discover_candidates_owned_failure_still_returns_candidates(
     monkeypatch.setattr(discovery, "fetch_owned_games", _boom)
     monkeypatch.setattr(discovery, "fetch_wishlist_ids", lambda _sid: set())
 
-    out = discovery.discover_candidates(
-        api_key="key", steam_id="76561198190468628"
-    )
-    assert out == [1, 2]  # owned не вычтен, но прогон не падает
+    with pytest.raises(RuntimeError):
+        discovery.discover_candidates(
+            api_key="key", steam_id="76561197960265771"
+        )
 
 
-def test_discover_candidates_wishlist_failure_still_returns_candidates(
+def test_discover_candidates_wishlist_failure_preserves_queue(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
@@ -486,7 +520,30 @@ def test_discover_candidates_wishlist_failure_still_returns_candidates(
 
     monkeypatch.setattr(discovery, "fetch_wishlist_ids", _boom)
 
-    out = discovery.discover_candidates(
-        api_key="key", steam_id="76561198190468628"
+    with pytest.raises(RuntimeError):
+        discovery.discover_candidates(
+            api_key="key", steam_id="76561197960265771"
+        )
+
+
+def test_missing_or_failed_store_items_are_not_candidates(monkeypatch):
+    monkeypatch.setattr(
+        discovery, "discover_universe", lambda *a, **kw: [1, 2, 3, 4]
     )
-    assert out == [1, 2]  # wishlisted не вычтен, но прогон не падает
+    monkeypatch.setattr(discovery, "fetch_owned_games", lambda *_: [])
+    monkeypatch.setattr(discovery, "fetch_wishlist_ids", lambda *_: set())
+    monkeypatch.setattr(discovery, "fetch_store_flags", _REAL_FETCH_STORE_FLAGS)
+    monkeypatch.setattr(
+        discovery,
+        "_get_items",
+        lambda *_: {
+            "response": {
+                "store_items": [
+                    {"appid": 1, "is_free": True},
+                    {"appid": 3, "success": 15},
+                    {"appid": 4, "success": 1},
+                ]
+            }
+        },
+    )
+    assert discovery.discover_candidates(api_key="key", steam_id="1") == [4]

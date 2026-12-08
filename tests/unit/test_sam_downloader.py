@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import urllib.error
@@ -16,7 +17,6 @@ from app.sam.sam_downloader import (
     _fetch_latest_release,
     _read_installed_tag,
     _read_installed_version,
-    _save_version,
     check_for_update,
     download_sam,
     ensure_sam,
@@ -31,8 +31,10 @@ def _make_release(tag: str = "r68") -> dict:
         "tag_name": tag,
         "assets": [
             {
-                "name": "SAM.zip",
-                "browser_download_url": "http://example.com/SAM.zip",
+                "name": f"SteamAchievementManager-{tag}.zip",
+                "digest": "sha256:"
+                + hashlib.sha256(_make_zip_bytes()).hexdigest(),
+                "browser_download_url": f"https://github.com/gibbed/SteamAchievementManager/releases/download/{tag}/SteamAchievementManager-{tag}.zip",
             }
         ],
     }
@@ -42,7 +44,8 @@ def _make_zip_bytes() -> bytes:
     """Создаёт in-memory ZIP с SAM.Game.exe внутри."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("SAM.Game.exe", b"fake exe")
+        for name in sorted(dl.install.REQUIRED):
+            zf.writestr(zipfile.ZipInfo(name), b"MZfake")
     return buf.getvalue()
 
 
@@ -58,27 +61,11 @@ def _make_url_mock(data: bytes) -> MagicMock:
 def _setup_sam_dir(tmp_path: Path, installed_tag: str | None) -> Path:
     """Создаёт фейковую директорию с exe и опциональным .sam_version."""
     exe = tmp_path / "SAM.Game.exe"
-    exe.write_bytes(b"fake")
+    for name in dl.install.REQUIRED:
+        (tmp_path / name).write_bytes(b"fake")
     if installed_tag is not None:
-        _save_version(tmp_path, installed_tag)
+        (tmp_path / ".sam_version").write_text(installed_tag)
     return exe
-
-
-# ── _save_version ─────────────────────────────────────────────────────────────
-
-
-def test_save_version_writes_tag(tmp_path: Path) -> None:
-    _save_version(tmp_path, "r68")
-    assert (tmp_path / ".sam_version").read_text(encoding="utf-8") == "r68"
-
-
-def test_save_version_overwrites(tmp_path: Path) -> None:
-    _save_version(tmp_path, "r68")
-    _save_version(tmp_path, "r69")
-    assert (tmp_path / ".sam_version").read_text(encoding="utf-8") == "r69"
-
-
-# ── _read_installed_version ───────────────────────────────────────────────────
 
 
 def test_read_installed_version_returns_tag(tmp_path: Path) -> None:
@@ -99,7 +86,7 @@ def test_read_installed_version_strips_whitespace(tmp_path: Path) -> None:
 
 
 def test_read_installed_tag_reads_sam_version(tmp_path: Path) -> None:
-    _save_version(tmp_path, "r217")
+    (tmp_path / ".sam_version").write_text("r217")
     assert _read_installed_tag(tmp_path) == "r217"
 
 
@@ -114,9 +101,10 @@ def test_check_for_update_compares_tag_not_pe_version(
     # Сравнивать надо тег-с-тегом (.sam_version), иначе обновление «доступно»
     # КАЖДЫЙ запуск → вечный промпт 'Обновить?'. Симулируем PE-present, мокнув
     # _read_installed_version на 'x.y.z'; настоящий тег в .sam_version совпадает.
-    _save_version(tmp_path, "r217")
+    (tmp_path / ".sam_version").write_text("r217")
     exe = tmp_path / "SAM.Game.exe"
-    exe.write_bytes(b"fake")
+    for name in dl.install.REQUIRED:
+        (tmp_path / name).write_bytes(b"fake")
     monkeypatch.setattr(dl, "_read_installed_version", lambda _d: "7.0.217")
     monkeypatch.setattr(
         dl, "_fetch_latest_release", lambda: _make_release("r217")
@@ -287,7 +275,8 @@ def test_check_for_update_returns_new_path_when_version_unknown_and_accepts(
 
 def test_ensure_sam_returns_updated_path_after_update(tmp_path: Path) -> None:
     exe = tmp_path / "SAM.Game.exe"
-    exe.write_bytes(b"fake")
+    for name in dl.install.REQUIRED:
+        (tmp_path / name).write_bytes(b"fake")
     new_path = str(tmp_path / "sub" / "SAM.Game.exe")
     with patch(
         "app.sam.sam_downloader.check_for_update", return_value=new_path
@@ -299,7 +288,8 @@ def test_ensure_sam_returns_original_path_when_no_update(
     tmp_path: Path,
 ) -> None:
     exe = tmp_path / "SAM.Game.exe"
-    exe.write_bytes(b"fake")
+    for name in dl.install.REQUIRED:
+        (tmp_path / name).write_bytes(b"fake")
     with patch("app.sam.sam_downloader.check_for_update", return_value=None):
         assert ensure_sam(str(exe)) == str(exe)
 
@@ -307,7 +297,8 @@ def test_ensure_sam_returns_original_path_when_no_update(
 def test_ensure_sam_continues_on_network_error(tmp_path: Path) -> None:
     """Ошибка сети при проверке обновлений — скрипт продолжает работу."""
     exe = tmp_path / "SAM.Game.exe"
-    exe.write_bytes(b"fake")
+    for name in dl.install.REQUIRED:
+        (tmp_path / name).write_bytes(b"fake")
     with patch(
         "app.sam.sam_downloader.check_for_update",
         side_effect=urllib.error.URLError("timeout"),
@@ -341,3 +332,155 @@ def test_ensure_sam_directory_path_is_not_sam(tmp_path: Path) -> None:
         ensure_sam(str(sam_dir))
     mock_dl.assert_called_once()
     mock_upd.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "digest",
+        "missing_digest",
+        "url",
+        "duplicate",
+        "missing_file",
+        "traversal",
+        "invalid_binary",
+    ],
+)
+def test_invalid_release_leaves_installation_untouched(tmp_path, case):
+    _setup_sam_dir(tmp_path, "old")
+    release = _make_release()
+    asset = release["assets"][0]
+    data = _make_zip_bytes()
+    if case == "digest":
+        asset["digest"] = "sha256:" + "0" * 64
+    elif case == "missing_digest":
+        del asset["digest"]
+    elif case == "url":
+        asset["browser_download_url"] = "https://example.com/wrong.zip"
+    elif case == "duplicate":
+        release["assets"].append(asset)
+    else:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for name in dl.install.REQUIRED:
+                if case == "missing_file" and name == "SAM.API.dll":
+                    continue
+                archive.writestr(
+                    name, b"bad" if case == "invalid_binary" else b"MZ"
+                )
+            if case == "traversal":
+                archive.writestr("../escape", b"invalid")
+        data = buf.getvalue()
+        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    with (
+        patch("urllib.request.urlopen", return_value=_make_url_mock(data)),
+        pytest.raises(RuntimeError),
+    ):
+        download_sam(str(tmp_path), release)
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def test_locked_exe_rolls_back_and_retry_repairs(tmp_path, monkeypatch):
+    exe = _setup_sam_dir(tmp_path, "old")
+    (tmp_path / "notes.txt").write_text("keep")
+    replace = dl.install._replace
+
+    def fail(path, data):
+        if path == exe:
+            raise PermissionError("locked")
+        replace(path, data)
+
+    with patch(
+        "urllib.request.urlopen", return_value=_make_url_mock(_make_zip_bytes())
+    ):
+        with monkeypatch.context() as m:
+            m.setattr(dl.install, "_replace", fail)
+            with pytest.raises(RuntimeError, match="locked"):
+                download_sam(str(tmp_path), _make_release())
+        assert all(
+            (tmp_path / name).read_bytes() == b"fake"
+            for name in dl.install.REQUIRED
+        )
+        assert _read_installed_tag(tmp_path) == "old"
+        assert not (tmp_path / ".sam_hashes.json").exists()
+        assert not (tmp_path / ".sam-rollback.json").exists()
+        download_sam(str(tmp_path), _make_release())
+    assert _read_installed_tag(tmp_path) == "r68"
+    assert dl.install.intact(tmp_path)
+    assert (tmp_path / "notes.txt").read_text() == "keep"
+    exe.write_bytes(b"changed")
+    assert not dl.install.intact(tmp_path)
+    monkeypatch.setattr(dl, "_fetch_latest_release", lambda: _make_release())
+    monkeypatch.setattr("builtins.input", lambda *_: "no")
+    with pytest.raises(RuntimeError):
+        ensure_sam(str(exe))
+
+
+def test_crash_before_tag_recovers_on_next_start(tmp_path, monkeypatch):
+    exe = _setup_sam_dir(tmp_path, "old")
+    replace = dl.install._replace
+
+    def interrupt(path, data):
+        if path.name == ".sam_version":
+            raise KeyboardInterrupt
+        replace(path, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(dl.install, "_replace", interrupt)
+        # Имитируем завершение процесса без выполнения блока отката.
+        m.setattr(dl.install, "_restore", lambda *_: None)
+        with pytest.raises(KeyboardInterrupt):
+            dl.install.install(
+                tmp_path, {n: b"MZnew" for n in dl.install.REQUIRED}, "new"
+            )
+    assert exe.read_bytes() == b"MZnew"
+    assert _read_installed_tag(tmp_path) == "old"
+    monkeypatch.setattr(dl, "check_for_update", lambda *_: None)
+    assert ensure_sam(str(exe)) == str(exe)
+    assert exe.read_bytes() == b"fake"
+    assert not (tmp_path / ".sam_hashes.json").exists()
+    assert not (tmp_path / ".sam-rollback.json").exists()
+
+
+def test_invalid_manifest_blocks_offline_start(tmp_path, monkeypatch):
+    exe = _setup_sam_dir(tmp_path, "old")
+    (tmp_path / ".sam_hashes.json").write_bytes(b"{")
+    monkeypatch.setattr(
+        dl,
+        "_fetch_latest_release",
+        lambda: (_ for _ in ()).throw(OSError("offline")),
+    )
+    with pytest.raises(RuntimeError, match="повреждён"):
+        ensure_sam(str(exe))
+
+
+def test_windows_file_lock_restores_previous_files(tmp_path):
+    import win32con
+    import win32file
+
+    exe = _setup_sam_dir(tmp_path, "old")
+    handle = win32file.CreateFile(
+        str(exe),
+        win32con.GENERIC_READ,
+        win32con.FILE_SHARE_READ,
+        None,
+        win32con.OPEN_EXISTING,
+        0,
+        None,
+    )
+    files = {
+        "SAM.API.dll": b"MZnew",
+        "SAM.Game.exe": b"MZnew",
+        "SAM.Picker.exe": b"MZnew",
+    }
+    try:
+        with pytest.raises(PermissionError):
+            dl.install.install(tmp_path, files, "new")
+    finally:
+        handle.Close()
+    assert _read_installed_tag(tmp_path) == "old"
+    assert all((tmp_path / name).read_bytes() == b"fake" for name in files)
+    dl.install.install(tmp_path, files, "new")
+    assert dl.install.intact(tmp_path)
+    assert _read_installed_tag(tmp_path) == "new"

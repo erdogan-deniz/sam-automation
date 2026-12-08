@@ -11,6 +11,7 @@ from .id_file import (
     _atomic_write_text,
     _remove_id,
     load_ids_file,
+    set_outcome,
 )
 
 log = logging.getLogger("sam_automation")
@@ -75,14 +76,22 @@ def load_error_ids() -> set[int]:
     return load_ids_file(ERROR_IDS_FILE)
 
 
+def _mark(path: Path, game_id: int) -> None:
+    set_outcome(
+        path,
+        game_id,
+        (DONE_IDS_FILE, ERROR_IDS_FILE, NO_ACHIEVEMENTS_FILE, NOT_OWNED_FILE),
+    )
+
+
 def mark_done(game_id: int) -> None:
     """Дозаписывает game_id в unlocked.txt."""
-    _append_id(DONE_IDS_FILE, game_id)
+    _mark(DONE_IDS_FILE, game_id)
 
 
 def mark_error_id(game_id: int) -> None:
     """Дозаписывает game_id в error.txt."""
-    _append_id(ERROR_IDS_FILE, game_id)
+    _mark(ERROR_IDS_FILE, game_id)
 
 
 def load_no_achievements_ids() -> set[int]:
@@ -92,7 +101,7 @@ def load_no_achievements_ids() -> set[int]:
 
 def mark_no_achievements(game_id: int) -> None:
     """Дозаписывает game_id в without.txt."""
-    _append_id(NO_ACHIEVEMENTS_FILE, game_id)
+    _mark(NO_ACHIEVEMENTS_FILE, game_id)
 
 
 def unmark_no_achievements(game_id: int) -> None:
@@ -112,7 +121,7 @@ def load_not_owned_ids() -> set[int]:
 
 def mark_not_owned(game_id: int) -> None:
     """Записывает игру, которой по ответу SAM нет в библиотеке."""
-    _append_id(NOT_OWNED_FILE, game_id)
+    _mark(NOT_OWNED_FILE, game_id)
 
 
 def load_playtime_skip_ids() -> set[int]:

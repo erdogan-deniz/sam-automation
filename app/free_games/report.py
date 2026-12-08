@@ -25,6 +25,9 @@ def report_result(
     hit_cap: bool,
     session_dead: bool = False,
     stalled: bool = False,
+    no_grant: bool = False,
+    rate_limited: bool = False,
+    deferred: int = 0,
     cfg: Any,
 ) -> None:
     """Честный финальный отчёт (лог + toast + Telegram).
@@ -45,13 +48,19 @@ def report_result(
         head, ok = "прервано: сессия Steam умерла", False
     elif stalled:
         head, ok = "прервано: Steam не отвечает", False
-    elif refused or error:
+    elif rate_limited:
+        head, ok = "прервано: Steam просит реже", False
+    elif no_grant:
+        head, ok = "прервано: Steam перестал выдавать", False
+    elif refused or error or deferred:
         head, ok = "готово с оговорками", False
     else:
         head, ok = "готово", True
 
     done = "к добавлению" if status == "dry_run" else "добавлено"
     detail = f"{done} {added}, отказано {refused}, ошибок {error}"
+    if deferred:
+        detail += f", отложено {deferred}"
     if hit_cap:
         detail += " — дальше стена"
 

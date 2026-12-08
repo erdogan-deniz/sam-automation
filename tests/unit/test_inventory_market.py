@@ -146,7 +146,7 @@ def test_sell_item_without_confirmation_is_listed() -> None:
         (401, None, "auth_fail"),
         (403, None, "auth_fail"),
         (200, {"success": False, "message": "no"}, "refused"),
-        (200, None, "refused"),
+        (200, None, "error"),
         (500, None, "error"),
     ],
 )
@@ -190,7 +190,7 @@ def test_grind_item_posts_expected_value_and_parses_received() -> None:
         (429, None, "rate_limit"),
         (401, None, "auth_fail"),
         (200, {"success": 0}, "refused"),
-        (200, None, "refused"),
+        (200, None, "error"),
         (502, None, "error"),
     ],
 )

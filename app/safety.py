@@ -21,6 +21,11 @@ class ErrorTracker:
         """Сбрасывает счётчик последовательных ошибок."""
         self._consecutive = 0
 
+    def record_partial(self) -> None:
+        """SAM ответил, но часть достижений осталась для повтора."""
+        self._consecutive = 0
+        self._total_errors += 1
+
     def record_error(self, game_id: int, error: Exception) -> None:
         """Фиксирует ошибку. Бросает SAMTooManyErrors при превышении лимита."""
         self._consecutive += 1

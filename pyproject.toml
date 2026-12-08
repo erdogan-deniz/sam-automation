@@ -30,9 +30,14 @@ module = "yaml"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+module = "vdf"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = [
     "steam.*",
     "gevent.*",
     "win32api",
+    "win32crypt",
 ]
 ignore_missing_imports = true

@@ -149,7 +149,7 @@ def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:
     Returns:
         Список словарей с ключами: appid, name, playtime_forever, ...
         Пустой список — только когда Steam сообщил, что игр нет
-        (game_count=0 или ответ без данных — приватный профиль).
+        (явный game_count=0).
 
     Raises:
         RuntimeError: сетевой/HTTP-сбой (из _api_get) ИЛИ ответ с
@@ -171,12 +171,16 @@ def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:
         resp = _api_get(url).get("response", {})
         games = resp.get("games", [])
         if games:
+            if "game_count" in resp and resp["game_count"] != len(games):
+                raise RuntimeError("GetOwnedGames вернул неполный список игр")
             break
-        count = resp.get("game_count", 0)
-        if count == 0:
-            log.warning(
-                "У аккаунта %s нет игр (или профиль приватный)", steam_id
+        if "game_count" not in resp:
+            raise RuntimeError(
+                "Steam не подтвердил размер библиотеки. Проверьте доступ к профилю"
             )
+        count = resp["game_count"]
+        if count == 0:
+            log.warning("У аккаунта %s нет игр", steam_id)
             return []
         log.warning(
             "Steam API: game_count=%d, но список games пуст для %s "
