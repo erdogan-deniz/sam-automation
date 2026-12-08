@@ -1,11 +1,4 @@
-"""Тесты устойчивой пагинации badges (card_checker.fetch_games_with_card_drops).
-
-Баг: штатный пагинатор делал break при ПЕРВОЙ SSL-ошибке страницы, теряя
-игры с поздних страниц. Фикс: ретрай каждой страницы + пропуск при стойком
-отказе, обрыв только после N подряд неудачных страниц.
-
-Фейки: _fetch_page мокается (без реального HTTP), time.sleep — no-op.
-"""
+"""Проверка полноты списка карточек и обработки ошибок Steam."""
 
 from __future__ import annotations
 
@@ -58,119 +51,107 @@ def _install(monkeypatch, pages, fail_counts) -> dict[int, int]:
     return calls
 
 
-def test_retries_transient_page_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Страница 2 падает один раз, затем читается — её игра НЕ теряется."""
+SID = "76561190000000000"
+
+
+def _wrap(body, page=1, last=1):
+    nav = f'<span class="page_current">{page}</span>' if last > 1 else ""
+    if page < last:
+        nav += (
+            f'<a class="pagelink" href="?l=english&amp;p={page + 1}">next</a>'
+        )
+    return f'<html><script>var g_steamID = "{SID}"</script><div class="profile_badges_header"></div>{nav}{body}</html>'
+
+
+def test_complete_after_retry(monkeypatch):
     pages = {
-        1: _page_with_game(111, 2),
-        2: _page_with_game(222, 3, filler="x"),
-        3: _PAGE_END,
+        n: _wrap(_page_with_game(g, d), n, 3)
+        for n, (g, d) in enumerate([(111, 3), (222, 2), (111, 3)], 1)
     }
-    _install(monkeypatch, pages, fail_counts={2: 1})
-
-    result = card_checker.fetch_games_with_card_drops({}, "76561190000000000")
-
-    assert (111, 2) in result
-    assert (222, 3) in result
-
-
-def test_persistent_page_failure_skipped_not_aborted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Стойкий отказ стр.2 не обрывает скрейп — игра со стр.3 собрана."""
-    pages = {
-        1: _page_with_game(111, 2),
-        3: _page_with_game(333, 4, filler="yy"),
-        4: _PAGE_END,
-    }
-    _install(monkeypatch, pages, fail_counts={2: 99})
-
-    result = card_checker.fetch_games_with_card_drops({}, "76561190000000000")
-
-    assert (111, 2) in result
-    assert (333, 4) in result
+    calls = _install(monkeypatch, pages, {2: 1})
+    assert card_checker.fetch_games_with_card_drops({}, SID) == [
+        (222, 2),
+        (111, 3),
+    ]
+    assert calls == {1: 1, 2: 2, 3: 1}
 
 
-def test_aborts_after_consecutive_page_failures(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """3 страницы подряд не читаются -> обрыв, без бесконечного цикла."""
-    pages = {1: _page_with_game(111, 2)}
-    calls = _install(monkeypatch, pages, fail_counts={2: 99, 3: 99, 4: 99})
-
-    result = card_checker.fetch_games_with_card_drops({}, "76561190000000000")
-
-    assert result == [(111, 2)]
-    # не должен дойти до 5-й страницы (оборвался на 3 подряд провалах)
-    assert 5 not in calls
+def test_no_drops_confirmed(monkeypatch):
+    body = _page_with_game(1, 0).replace("0 card drops", "No card drops")
+    body += '<div class="badge_row"><div class="badge_title_stats_drops"></div></div>'
+    _install(monkeypatch, {1: _wrap(body)}, {})
+    assert card_checker.fetch_games_with_card_drops({}, SID) == []
 
 
-def test_prev_html_size_reset_after_skip(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Пропуск страницы не должен ломать size-эвристику конца пагинации.
-
-    Стр.1 и стр.3 имеют одинаковую байт-длину (одинаковые шаблоны).
-    Стр.2 стойко падает и пропускается. Если prev_html_size не сброшен,
-    стр.3 ложно примется за «повтор последней» → её игра потеряется.
-    """
-    # 111 и 333 — по 3 цифры, 2 и 4 — по 1 цифре: длины строк совпадают.
-    pages = {
-        1: _page_with_game(111, 2),
-        3: _page_with_game(333, 4),
-        4: _PAGE_END,
-    }
-    assert len(pages[1]) == len(pages[3])  # предпосылка теста
-    _install(monkeypatch, pages, fail_counts={2: 99})
-
-    result = card_checker.fetch_games_with_card_drops({}, "76561190000000000")
-
-    assert (111, 2) in result
-    assert (333, 4) in result
-
-
-def test_fetch_games_propagates_auth_error_instead_of_silent_partial(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Протухшие куки (AuthError) не должны маскироваться под "конец пагинации".
-
-    Баг (Medium, аудит 2026-08-10): пагинация ловила AuthError тем же
-    `except RuntimeError`, что и транзиентные сетевые сбои — 3 страницы
-    подряд с 401/403 просто обрывали цикл с частичным/пустым результатом,
-    и main() докладывал ложное "всё уже собрано" вместо честного "сессия
-    протухла". AuthError должен пробрасываться из fetch_games_with_card_drops
-    целиком, а не поглощаться consec_failures-бухгалтерией.
-    """
-
-    def fake_fetch(opener, url):
-        raise card_checker.AuthError("403: сессия истекла")
-
-    monkeypatch.setattr(card_checker, "_make_opener", lambda cookies: object())
-    monkeypatch.setattr(card_checker, "_fetch_page", fake_fetch)
-    monkeypatch.setattr(card_checker.time, "sleep", lambda *_: None)
-
+@pytest.mark.parametrize(
+    "html",
+    ["<html>Login</html>", _wrap(_page_with_game(1, 0)).replace(SID, "123")],
+)
+def test_wrong_session(monkeypatch, html):
+    _install(monkeypatch, {1: html}, {})
     with pytest.raises(card_checker.AuthError):
-        card_checker.fetch_games_with_card_drops({}, "76561190000000000")
+        card_checker.fetch_games_with_card_drops({}, SID)
 
 
-def test_absolute_page_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Без content-стопа пагинация обрывается по абсолютному капу страниц."""
-    # Каждая страница уникальна (свой appid и длина) → ни size-повтор,
-    # ни badge_row==0 не сработают; остановить должен только кап.
-    pages = {
-        p: _page_with_game(1000 + p, 1, filler="z" * p) for p in range(1, 100)
-    }
-    calls = _install(monkeypatch, pages, fail_counts={})
+@pytest.mark.parametrize(
+    "html",
+    [
+        _wrap("profile_private"),
+        _wrap(""),
+        _wrap(_page_with_game(1, 1))[:-7],
+        _wrap(_page_with_game(1, 1).replace("gamebadge_1", "unknown")),
+        _wrap(_page_with_game(0, 1)),
+        _wrap(_page_with_game(1, 1).replace("1 card drops", "unknown")),
+        _wrap(
+            _page_with_game(1, 0)
+            + _page_with_game(2, 1).replace("progress_info_bold", "changed")
+        ),
+        _wrap('<div class="badge_row"></div>'),
+        _wrap(_page_with_game(1, 1), 1, 3).replace("p=2", "p=3"),
+    ],
+)
+def test_unknown_is_not_success(monkeypatch, html):
+    _install(monkeypatch, {1: html}, {})
+    with pytest.raises(RuntimeError):
+        card_checker.fetch_games_with_card_drops({}, SID)
 
-    result = card_checker.fetch_games_with_card_drops({}, "76561190000000000")
 
-    assert len(result) == card_checker._MAX_BADGE_PAGES
-    assert (card_checker._MAX_BADGE_PAGES + 1) not in calls
+@pytest.mark.parametrize("failure", ["repeat", "network", "cap", "login"])
+def test_no_partial_results(monkeypatch, failure):
+    first = _wrap(_page_with_game(1, 1), 1, 2)
+    if failure == "cap":
+        monkeypatch.setattr(card_checker, "_MAX_BADGE_PAGES", 1)
+    calls = _install(
+        monkeypatch,
+        {1: first, 2: "login" if failure == "login" else first},
+        {2: 99} if failure == "network" else {},
+    )
+    with pytest.raises(
+        card_checker.AuthError if failure == "login" else RuntimeError
+    ):
+        card_checker.fetch_games_with_card_drops({}, SID)
+    assert (
+        calls.get(2, 0)
+        == {
+            "repeat": 1,
+            "login": 1,
+            "network": card_checker._PAGE_RETRIES,
+            "cap": 0,
+        }[failure]
+    )
+
+
+def test_unverified_game_page_is_unknown(monkeypatch):
+    _install(
+        monkeypatch,
+        {1: '<span class="progress_info_bold">No card drops remaining</span>'},
+        {},
+    )
+    assert card_checker.check_cards_remaining({}, SID, 1) == -1
 
 
 def _gamecards_html(drops: int) -> str:
-    return (
+    return _wrap(
         f'<span class="progress_info_bold">{drops} card drops remaining</span>'
     )
 
@@ -318,39 +299,16 @@ def test_retry_honors_rate_limit_then_succeeds(
     assert 3.0 in slept
 
 
-def test_cap_warning_signals_incompleteness(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Упор в _MAX_BADGE_PAGES честно предупреждает о НЕПОЛНОТЕ списка игр.
+def test_cookies_are_scoped_to_https_community():
+    import urllib.request
 
-    Иначе (terse «обрываю пагинацию») тихая потеря игр на стр. 41+ выглядит
-    штатным концом — нарушение инварианта «не терять игры».
-    """
-    import logging
-
-    pages = {
-        p: _page_with_game(1000 + p, 1, filler="z" * p) for p in range(1, 100)
-    }
-    _install(monkeypatch, pages, fail_counts={})
-    with caplog.at_level(logging.WARNING, logger="sam_automation"):
-        card_checker.fetch_games_with_card_drops({}, "76561190000000000")
-
-    assert any("неполн" in r.getMessage().lower() for r in caplog.records), (
-        "warning на упоре должен сигналить о неполноте списка"
-    )
-
-
-def test_same_size_pages_and_duplicate_game(monkeypatch):
-    pages = {
-        1: _page_with_game(111, 2),
-        2: _page_with_game(222, 3),
-        3: _page_with_game(111, 2, "again"),
-        4: _page_with_game(333, 4),
-    }
-    assert len(pages[1]) == len(pages[2]) == len(pages[4])
-    _install(monkeypatch, pages, {})
-    assert card_checker.fetch_games_with_card_drops({}, "1") == [
-        (111, 2),
-        (222, 3),
-        (333, 4),
-    ]
+    opener = card_checker._make_opener({"sessionid": "example"})
+    for url, expected in [
+        ("https://steamcommunity.com/", True),
+        ("https://example.org/", False),
+        ("http://steamcommunity.com/", False),
+    ]:
+        req = urllib.request.Request(url)
+        for handler in opener.process_request[req.type]:
+            req = getattr(handler, req.type + "_request")(req)
+        assert req.has_header("Cookie") == expected

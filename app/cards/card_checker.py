@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import http.cookiejar
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -22,7 +22,6 @@ _COMMUNITY_BASE = "https://steamcommunity.com"
 _REQUEST_DELAY = 1.0  # секунд между запросами (rate limit)
 _PAGE_RETRIES = 3  # попыток на страницу при транзиентной сетевой ошибке
 _PAGE_RETRY_DELAY = 2.0  # секунд между попытками одной страницы
-_MAX_CONSEC_PAGE_FAILURES = 3  # подряд нечитаемых страниц → обрыв пагинации
 _MAX_BADGE_PAGES = (
     40  # абсолютный предел страниц (защита от бесконечного цикла)
 )
@@ -69,8 +68,10 @@ def _make_opener(cookies: dict | None = None) -> urllib.request.OpenerDirector:
         ("Accept-Language", "en-US,en;q=0.9"),
     ]
     if cookies:
-        cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items())
-        opener.addheaders.append(("Cookie", cookie_str))
+        from app.cookies.web_refresh import _make_cookie
+
+        for name, value in cookies.items():
+            jar.set_cookie(_make_cookie(".steamcommunity.com", name, value))
     return opener
 
 
@@ -145,6 +146,11 @@ def _fetch_page_with_retry(
 # ---------------------------------------------------------------------------
 
 
+def _owns_page(html: str, steam_id: str) -> bool:
+    match = re.search(r"""\bg_steamID\s*=\s*["'](\d+)["']""", html)
+    return match is not None and match[1] == steam_id
+
+
 def fetch_games_with_card_drops(
     cookies: dict | None,
     steam_id: str,
@@ -160,107 +166,46 @@ def fetch_games_with_card_drops(
     """
     opener = _make_opener(cookies)
     results: list[tuple[int, int]] = []
-    page = 1
-    seen_pages: set[bytes] = set()
     seen_games: set[int] = set()
-    consec_failures = 0  # подряд нечитаемых страниц
-
-    while True:
-        if page > _MAX_BADGE_PAGES:
-            log.warning(
-                "Достигнут предел в %d страниц — обрываю пагинацию. Список игр "
-                "может быть НЕПОЛНЫМ: игры на страницах %d+ не будут "
-                "отфармлены. Подними _MAX_BADGE_PAGES, если бейджей больше.",
-                _MAX_BADGE_PAGES,
-                _MAX_BADGE_PAGES + 1,
-            )
-            break
+    last_page = 1
+    counts = 0
+    for page in range(1, _MAX_BADGE_PAGES + 1):
+        if page > 1:
+            time.sleep(_REQUEST_DELAY)
         url = (
             f"{_COMMUNITY_BASE}/profiles/{steam_id}/badges/?l=english&p={page}"
         )
-        log.debug("Получаю страницу значков: %s", url)
-        try:
-            html = _fetch_page_with_retry(opener, url)
-        except AuthError:
-            # Протухшие куки — НЕ транзиент страницы, ретраить бессмысленно.
-            # Пробрасываем целиком, а не копим в consec_failures: иначе 3
-            # подряд 401/403 молча дают частичный/пустой результат, который
-            # main() докладывает как "всё уже собрано" вместо честной ошибки.
-            raise
-        except RuntimeError as e:
-            consec_failures += 1
-            log.warning(
-                "Стр. %d не читается после %d попыток: %s (подряд неудач: %d)",
-                page,
-                _PAGE_RETRIES,
-                e,
-                consec_failures,
-            )
-            if consec_failures >= _MAX_CONSEC_PAGE_FAILURES:
-                log.warning(
-                    "%d страниц подряд не читаются — обрываю пагинацию. "
-                    "Список игр может быть неполным из-за проблем со связью.",
-                    consec_failures,
-                )
-                break
-            page += 1
-            continue
-        consec_failures = 0
-
-        log.debug("Получено %d байт для стр. %d", len(html), page)
-
-        fingerprint = hashlib.sha256(html.encode()).digest()
-        if fingerprint in seen_pages:
-            log.debug("Повтор страницы значков, конец пагинации")
-            break
-        seen_pages.add(fingerprint)
-
-        # Определяем причину пустого результата: приватный профиль vs. конец пагинации
-        if "profile_private" in html or "This profile is private" in html:
-            log.warning(
-                "Профиль Steam Community приватный. "
-                "Открой https://steamcommunity.com/profiles/%s/badges/ в браузере — "
-                "если страница просит логин, измени настройки приватности профиля "
-                "(Steam → Профиль → Редактировать → Приватность → Игры: Публично).",
-                steam_id,
-            )
-            break
-        if (
-            'id="responsive_page_template_content"' in html
-            and "badge_row" not in html
-        ):
-            log.warning(
-                "Страница значков загружена, но badge_row не найден. "
-                "Возможно, Steam изменил структуру HTML или нет игр с карточками."
-            )
-
-        log.debug(
-            "Стр. %d: card_drop_info_dialog=%s",
-            page,
-            "card_drop_info_dialog" in html,
-        )
-
+        html = _fetch_page_with_retry(opener, url)
+        if not _owns_page(html, steam_id):
+            raise AuthError("Steam не подтвердил вход в нужный аккаунт.")
         parser = _BadgesPageParser()
         parser.feed(html)
-
-        if parser.badge_row_count == 0:
-            # Нет badge_row — вышли за пределы пагинации
-            break
-
-        log.debug(
-            "Стр. %d: badge_rows=%d, с дропами=%d",
-            page,
-            parser.badge_row_count,
-            len(parser.games),
-        )
+        parser.close()
+        if (
+            "profile_private" in html
+            or "This profile is private" in html
+            or "</html>" not in html.lower()
+            or not parser.complete(page)
+        ):
+            raise RuntimeError(
+                f"Страница значков {page} не подтверждена. Список неполный."
+            )
+        last_page = max(last_page, max(parser.pages, default=page))
+        counts += parser.read_counts
         for gid, count in parser.games:
-            if gid > 0 and gid not in seen_games:
+            if gid > 0 and count > 0 and gid not in seen_games:
                 seen_games.add(gid)
                 results.append((gid, count))
-
-        page += 1
-        time.sleep(_REQUEST_DELAY)
-
+        if page == last_page:
+            break
+        if page + 1 not in parser.pages:
+            raise RuntimeError(
+                f"Нет ссылки на ожидаемую страницу значков {page + 1}."
+            )
+    else:
+        raise RuntimeError("Достигнут предел страниц значков. Список неполный.")
+    if not counts:
+        raise RuntimeError("Не распознан ни один счётчик выпадения карточек.")
     results.sort(key=lambda x: x[1])
     log.info(
         "Обнаружено %d приложений библиотеки Steam с доступными картами на выпадение",
@@ -293,6 +238,8 @@ def check_cards_remaining(
         log.warning("[%d] Ошибка при проверке card drops: %s", appid, e)
         return -1
 
+    if not _owns_page(html, steam_id) or "</html>" not in html.lower():
+        return -1
     parser = _GameCardsParser()
     parser.feed(html)
     log.debug("[%d] Cards remaining: %d", appid, parser.cards_remaining)

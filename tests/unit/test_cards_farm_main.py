@@ -222,3 +222,22 @@ def test_excluded_games_are_not_launched(monkeypatch):
     )
     cards_farm.main()
     assert seen == [(20, 2)]
+
+
+def test_incomplete_discovery_stops_before_farming(monkeypatch):
+    calls = []
+    _stub_discovery_deps(
+        monkeypatch, _cfg(steam_id="76561197960287930"), calls, []
+    )
+
+    def fail(*args):
+        raise RuntimeError("missing page")
+
+    monkeypatch.setattr(cards_farm, "fetch_games_with_card_drops", fail)
+    monkeypatch.setattr(
+        cards_farm, "_farm_loop", lambda *args: pytest.fail("incomplete")
+    )
+    with pytest.raises(SystemExit) as exc:
+        cards_farm.main()
+    assert exc.value.code == 1
+    assert len(calls) == 1
