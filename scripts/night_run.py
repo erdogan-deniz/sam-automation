@@ -7,6 +7,7 @@ import ctypes
 import os
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.cli import casefold_options
+from app.night_window import GRACE, deadline, parse_window, run_timed
 from app.run_lock import library_lock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +68,7 @@ def check_plan(root, plan):
             raise ValueError(f"Проверьте параметры запуска {script}")
 
 
-def run(root, mode, log_dir, *, check_only=False):
+def run(root, mode, log_dir, *, check_only=False, window=None):
     plan = PLANS[mode]
     with library_lock("night"):
         if check_only:
@@ -93,6 +95,13 @@ def run(root, mode, log_dir, *, check_only=False):
         record(f"START {mode}")
         result = 0
         try:
+            end = deadline(window, datetime.now()) if window else None
+            if window and (end is None or time.time() >= end - GRACE):
+                record("OUTSIDE WINDOW")
+                record("END 124")
+                return 124
+            if end is not None:
+                record(f"STOP BY {datetime.fromtimestamp(end).isoformat()}")
             check_plan(root, plan)
             env = dict(os.environ, SAM_UNATTENDED="1", PYTHONIOENCODING="utf-8")
             with keep_awake():
@@ -103,22 +112,26 @@ def run(root, mode, log_dir, *, check_only=False):
                         (folder / f"{name}.out").open("wb") as out,
                         (folder / f"{name}.err").open("wb") as err,
                     ):
-                        code = subprocess.run(
-                            [
-                                sys.executable,
-                                str(root / "scripts" / script),
-                                *flags,
-                            ],
-                            cwd=root,
-                            env=env,
-                            stdin=subprocess.DEVNULL,
-                            stdout=out,
-                            stderr=err,
-                            creationflags=subprocess.CREATE_NO_WINDOW,
-                            check=False,
-                        ).returncode
+                        args = [str(root / "scripts" / script), *flags]
+                        if end is not None:
+                            code = run_timed(args, root, env, out, err, end)
+                        else:
+                            code = subprocess.run(
+                                [sys.executable, *args],
+                                cwd=root,
+                                env=env,
+                                stdin=subprocess.DEVNULL,
+                                stdout=out,
+                                stderr=err,
+                                creationflags=subprocess.CREATE_NO_WINDOW,
+                                check=False,
+                            ).returncode
                     record(f"EXIT {script} {code}")
                     # Независимые шаги продолжаем, первую ошибку сохраняем.
+                    if end is not None and code == 124:
+                        record("TIME LIMIT")
+                        result = 124
+                        break
                     if code in (130, 0xC000013A, -1073741510):
                         result = 130
                         break
@@ -140,9 +153,16 @@ def main():
         action="store_true",
         help="Проверить пути и справку без операций в Steam",
     )
+    parser.add_argument(
+        "--window",
+        type=parse_window,
+        help="Время работы по местным часам Windows, например 02:00-11:00",
+    )
     parser.add_argument("--log-dir", type=Path, default=ROOT / "logs" / "night")
     args = parser.parse_args(casefold_options(sys.argv[1:]))
-    return run(ROOT, args.mode, args.log_dir, check_only=args.check)
+    return run(
+        ROOT, args.mode, args.log_dir, check_only=args.check, window=args.window
+    )
 
 
 if __name__ == "__main__":

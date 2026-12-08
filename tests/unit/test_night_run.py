@@ -116,3 +116,25 @@ def test_unattended_has_no_browser_or_password_prompt(monkeypatch):
     monkeypatch.setattr(steam_cm, "_cm_login", login)
     with steam_cm.cm_session() as client:
         assert client is None
+
+
+def test_closed_window_skips_every_step(repo, monkeypatch):
+    monkeypatch.setattr(night, "deadline", lambda *_: None)
+    result = night.run(repo, "night", repo / "logs", window=(120, 660))
+    assert result == 124
+    assert not (repo / "called").exists()
+
+
+def test_deadline_stops_queue_and_records_result(repo, monkeypatch):
+    monkeypatch.setattr(night, "deadline", lambda *_: night.time.time() + 3600)
+    monkeypatch.setenv("EXIT_farm_cards", "124")
+    result = night.run(repo, "night", repo / "logs", window=(120, 660))
+    assert result == 124
+    assert (repo / "called").read_text().splitlines() == [
+        "add_demos",
+        "add_free_content",
+        "farm_cards",
+    ]
+    (log,) = (repo / "logs").glob("*/result.log")
+    assert "TIME LIMIT" in log.read_text()
+    assert not (repo / "awake").exists()

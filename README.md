@@ -116,6 +116,14 @@ stops the plan with code 130. Cards, playtime and achievements also return a
 nonzero exit code for partial or interrupted runs when started directly.
 Installing the project does not create or enable a schedule.
 
+For a daily time limit, pass `--window 02:00-11:00` to the night runner and
+set the start time separately in Windows Task Scheduler. The window uses the
+Windows local clock. The plan runs once, skips starts outside the window and
+reserves the last minute for cleanup. It sends Ctrl+C to the active step in
+its own hidden console. At the deadline Windows stops any processes still
+in that step's job. A time limit returns 124. Unfinished work can remain in
+the queue and later steps may not run. Check the logs before retrying.
+
 ### Achievements (CLI)
 
 ```bash
