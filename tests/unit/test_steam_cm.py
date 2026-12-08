@@ -161,7 +161,7 @@ def test_definitive_invalid_password_clears_session_and_skips(monkeypatch):
     monkeypatch.setattr("steam.client.SteamClient", lambda: fake)
     monkeypatch.setattr(steam_cm, "_steam_api_reachable", lambda *a, **k: True)
     monkeypatch.setattr(steam_cm, "_load_session", lambda: ("user", "pw"))
-    monkeypatch.setattr(steam_cm, "_load_refresh_token", lambda _f: None)
+    monkeypatch.setattr(steam_cm, "_load_cached_login", lambda _f: ("", None))
     monkeypatch.setattr(
         steam_cm, "_rsa_jwt_login", lambda *a, **k: EResult.InvalidPassword
     )
@@ -355,7 +355,9 @@ def _patch_cm_flow(monkeypatch, fake, *, saved=("user", "pw"), refresh=None):
     )  # без реальных пауз
     monkeypatch.setattr(steam_cm, "_steam_api_reachable", lambda *a, **k: True)
     monkeypatch.setattr(steam_cm, "_load_session", lambda: saved)
-    monkeypatch.setattr(steam_cm, "_load_refresh_token", lambda _f: refresh)
+    monkeypatch.setattr(
+        steam_cm, "_load_cached_login", lambda _f: ("", refresh)
+    )
     monkeypatch.setattr(
         steam_cm, "expand_packages_to_apps", lambda _p, _pkgs: [10, 20]
     )
@@ -543,3 +545,29 @@ def test_verification_never_reads_password_or_retries_login(
         assert client is None
     assert calls == [{"forget_invalid": False}]
     assert cleared["n"] == 0
+
+
+def test_qr_login_without_password_or_username_file(monkeypatch, tmp_path):
+    fake = _FakeCMFlow([])
+    _patch_cm_flow(monkeypatch, fake, saved=None)
+    monkeypatch.setattr(steam_cm, "_USERNAME_FILE", tmp_path / "absent")
+    monkeypatch.setattr(
+        steam_cm, "_load_cached_login", lambda _: ("qr-user", "rt")
+    )
+
+    def login(client, name, token, timeout, *, forget_invalid):
+        assert (name, token, forget_invalid) == ("qr-user", "rt", False)
+        return EResult.OK
+
+    monkeypatch.setattr(steam_cm, "_cm_login_with_jwt", login)
+    assert steam_cm._cm_login("", interactive=False, token_only=True) is fake
+
+
+def test_conflicting_qr_and_saved_user_stop_before_login(monkeypatch):
+    fake = _FakeCMFlow([])
+    _patch_cm_flow(monkeypatch, fake)
+    monkeypatch.setattr(
+        steam_cm, "_load_cached_login", lambda _: ("other", "rt")
+    )
+    assert steam_cm._cm_login("", interactive=False) is None
+    assert fake.disconnect_calls == 1

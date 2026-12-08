@@ -6,6 +6,7 @@ import base64
 import logging
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from ._constants import (
@@ -110,6 +111,7 @@ def _poll_tokens(
     attempts: int,
     *,
     for_steam_client: bool,
+    on_update: Callable[[Any], None] | None = None,
 ) -> tuple[str, str] | None:
     """CM входит по refresh_token. Для веб-сессии нужен access_token."""
     from steam.enums import EResult
@@ -136,6 +138,8 @@ def _poll_tokens(
             return None
         body = poll.body
         client_id = body.new_client_id or client_id
+        if on_update is not None:
+            on_update(body)
         if (for_steam_client and body.refresh_token) or (
             not for_steam_client and body.access_token
         ):

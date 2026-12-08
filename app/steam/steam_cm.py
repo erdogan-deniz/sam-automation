@@ -176,12 +176,12 @@ from app.auth import (  # noqa: E402
     _cm_login_with_jwt,
     _compute_steam_totp,
     _do_interactive_login,
-    _load_refresh_token,
     _load_session,
     _load_shared_secret,
     _rsa_jwt_login,
     _save_session,
 )
+from app.auth.jwt import _load_cached_login  # noqa: E402
 from app.cookies import get_web_cookies  # noqa: F401, E402
 
 from .packageinfo import expand_packages_to_apps  # noqa: E402
@@ -262,22 +262,32 @@ def _cm_login(
         # клиентского кэша (его кладут в ClientLogon.access_token; деривация
         # access_token дала бы пустой/web-токен → AccessDenied).
         result = None
-        if saved_username:
-            refresh_token = _load_refresh_token(_JWT_REFRESH_CLIENT_FILE)
-            if refresh_token:
-                result = _cm_login_with_jwt(
-                    client,
-                    saved_username,
-                    refresh_token,
-                    _CONNECT_TIMEOUT,
-                    forget_invalid=not token_only,
+        token_user, refresh_token = _load_cached_login(_JWT_REFRESH_CLIENT_FILE)
+        if (
+            token_user
+            and saved_username
+            and token_user.casefold() != saved_username.casefold()
+        ):
+            log.warning(
+                "Steam CM: сохранённые логин и QR-сессия относятся к разным аккаунтам. Вход остановлен."
+            )
+            client.disconnect()
+            return None
+        token_user = token_user or saved_username or ""
+        if token_user and refresh_token:
+            result = _cm_login_with_jwt(
+                client,
+                token_user,
+                refresh_token,
+                _CONNECT_TIMEOUT,
+                forget_invalid=not token_only,
+            )
+            if result == EResult.OK:
+                log.info("Steam CM: вход через JWT (%s)", token_user)
+            else:
+                log.info(
+                    "Для входа через Steam Guard по QR запустите python scripts/login_qr.py"
                 )
-                if result == EResult.OK:
-                    log.info("Steam CM: вход через JWT (%s)", saved_username)
-                elif not token_only:
-                    log.debug(
-                        "Steam CM: JWT не принят (%s), пробую пароль", result
-                    )
 
         if token_only and result != EResult.OK:
             client.disconnect()
@@ -424,6 +434,9 @@ def _cm_login(
                     client.disconnect()
                     return None
 
+            print(
+                "Войти без пароля можно отдельно через python scripts/login_qr.py"
+            )
             # _do_interactive_login сам пробует RSA-путь на InvalidPassword
             # (legacy ClientLogon отвергает верный пароль для modern-auth аккаунтов).
             result, username, captured_password = _do_interactive_login(
