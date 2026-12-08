@@ -12,16 +12,24 @@ def expand_packages_to_apps(
     steam_path: str, owned_packages: set[int]
 ) -> list[int]:
     """Читает appcache/packageinfo.vdf и возвращает App ID для указанных пакетов."""
+    return expand_packages_with_status(steam_path, owned_packages)[0]
+
+
+def expand_packages_with_status(
+    steam_path: str, owned_packages: set[int]
+) -> tuple[list[int], bool]:
+    """Возвращает найденные приложения и признак полного разбора пакетов."""
     pkginfo_path = Path(steam_path) / "appcache" / "packageinfo.vdf"
     if not pkginfo_path.exists():
         log.warning("packageinfo.vdf не найден: %s", pkginfo_path)
-        return []
+        return [], False
 
     from steam.utils.appcache import parse_packageinfo
 
     app_ids: list[int] = []
     seen: set[int] = set()
-    found_pkgs = 0
+    found_pkgs: set[int] = set()
+    complete = True
 
     with open(pkginfo_path, "rb") as f:
         # Внешний try — повреждение на уровне ПОТОКА/парсера (не отдельного
@@ -36,9 +44,12 @@ def expand_packages_to_apps(
                     pkg_id = pkg.get("packageid")
                     if pkg_id not in owned_packages:
                         continue
-                    inner = pkg.get("data", {}).get(str(pkg_id), {})
+                    inner = pkg["data"][str(pkg_id)]
+                    if "appids" not in inner:
+                        complete = False
                     for app_id in inner.get("appids", {}).values():
-                        if not isinstance(app_id, int):
+                        if type(app_id) is not int or app_id <= 0:
+                            complete = False
                             log.debug(
                                 "packageinfo: не-int appid %r в пакете %s — пропуск",
                                 app_id,
@@ -51,8 +62,9 @@ def expand_packages_to_apps(
                     # Счётчик найденных — ПОСЛЕ успешного разбора: битый
                     # владеемый пакет (пойман ниже) не должен ложно числиться
                     # найденным, иначе «пропущено пакетов» занижается.
-                    found_pkgs += 1
+                    found_pkgs.add(pkg_id)
                 except Exception as e:
+                    complete = False
                     pkg_id = (
                         pkg.get("packageid") if isinstance(pkg, dict) else "?"
                     )
@@ -61,14 +73,15 @@ def expand_packages_to_apps(
                     )
                     continue
         except Exception as e:
+            complete = False
             log.warning(
                 "packageinfo: разбор прерван (повреждение потока): %s", e
             )
 
-    missing = len(owned_packages) - found_pkgs
+    missing = len(owned_packages - found_pkgs)
     log.info(
         "Найдено %d ID приложений библиотеки Steam через Steam Client Master%s",
         len(app_ids),
         f" (пропущено пакетов: {missing})" if missing else "",
     )
-    return app_ids
+    return app_ids, complete and not missing

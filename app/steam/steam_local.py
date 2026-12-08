@@ -54,6 +54,10 @@ def _iter_vdf_tokens(content: str) -> Iterator[tuple[str, str]]:
 
 
 def _extract_app_ids_from_vdf(content: str) -> list[int]:
+    return _parse_library(content)[0]
+
+
+def _parse_library(content: str) -> tuple[list[int], bool]:
     """Извлекает App ID (numeric-ключи depth=1 в apps) из localconfig.vdf.
 
     Структура localconfig.vdf:
@@ -75,7 +79,7 @@ def _extract_app_ids_from_vdf(content: str) -> list[int]:
     seen: set[str] = set()
     apps_found = False
     depth = 0
-    underflow = False
+    malformed = "\ufffd" in content
     pending: str | None = None  # строковый ключ, ждущий своего продолжения
 
     for kind, val in _iter_vdf_tokens(content):
@@ -101,32 +105,43 @@ def _extract_app_ids_from_vdf(content: str) -> list[int]:
                 stack.append(pending)
                 pending = None
             else:
+                malformed = True
                 # Осиротевшая `{` без ключа — держим глубину согласованной.
                 stack.append(None)
             depth += 1
             continue
         # kind == "}"
+        malformed |= pending is not None
         pending = None  # висячий ключ перед закрытием — отбрасываем
         if stack:
             stack.pop()
         depth -= 1
         if depth < 0:
-            underflow = True
+            malformed = True
             depth = 0
 
     if not apps_found:
         log.warning("Секция 'Software/Valve/Steam/apps' не найдена в VDF файле")
-    if depth != 0 or underflow:
+    if depth != 0 or malformed or pending is not None:
         log.warning(
-            "VDF файл повреждён/обрезан (несбалансированные скобки) — "
+            "VDF файл повреждён/обрезан (проверь скобки и кодировку) — "
             "распарсено %d App ID, возможны потери",
             len(app_ids),
         )
 
-    return app_ids
+    return (
+        app_ids,
+        apps_found and depth == 0 and not malformed and pending is None,
+    )
 
 
 def read_library_app_ids(steam_path: str, steam_id: str) -> list[int]:
+    return read_library_with_status(steam_path, steam_id)[0]
+
+
+def read_library_with_status(
+    steam_path: str, steam_id: str
+) -> tuple[list[int], bool]:
     """Читает все App ID из localconfig.vdf — полная библиотека включая демо и ПО.
 
     Args:
@@ -153,11 +168,11 @@ def read_library_app_ids(steam_path: str, steam_id: str) -> list[int]:
     )
 
     content = vdf_path.read_text(encoding="utf-8", errors="replace")
-    app_ids = _extract_app_ids_from_vdf(content)
+    app_ids, complete = _parse_library(content)
 
     log.info(
         "Найдено %d ID приложений библиотеки Steam из локального файла",
         len(app_ids),
     )
 
-    return app_ids
+    return app_ids, complete

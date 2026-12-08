@@ -104,3 +104,20 @@ def test_stream_level_corruption_returns_partial(tmp_path, monkeypatch):
     result = pkgmod.expand_packages_to_apps(str(steam_path), {1})
 
     assert result == [10]
+
+
+def test_completeness_tracks_distinct_packages_and_stream(
+    tmp_path, monkeypatch
+):
+    path = str(_mk_pkginfo(tmp_path))
+    good = {"packageid": 1, "data": {"1": {"appids": {"0": 10}}}}
+    _patch_parse(monkeypatch, [good, good])
+    assert pkgmod.expand_packages_with_status(path, {1}) == ([10], True)
+    assert pkgmod.expand_packages_with_status(path, {1, 2}) == ([10], False)
+
+    def truncated():
+        yield good
+        raise EOFError
+
+    _patch_parse(monkeypatch, truncated())
+    assert pkgmod.expand_packages_with_status(path, {1}) == ([10], False)

@@ -1,9 +1,4 @@
-"""Тесты scripts/scan_library.py — оркестрация слияния источников ID → all.txt.
-
-Источники (_read_vdf_ids/_read_api_ids/_read_cm_ids) и внешние зависимости
-замоканы: проверяется поведение main() — слияние с дедупом, атомарная запись,
-floor-guard против усадки библиотеки при транзиентном отказе источника.
-"""
+"""Сверка библиотеки и безопасное обновление all.txt."""
 
 from __future__ import annotations
 
@@ -11,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import app.steam
 import scripts.scan_library as scan
 from app.config import Config
+from app.steam import steam_api
 
 _STEAM_ID = "76561197960287930"
 
@@ -44,9 +39,11 @@ def _setup(
     monkeypatch.setattr(scan, "validate", lambda cfg: None)
     monkeypatch.setattr(scan, "find_steam_path", lambda: "")
     monkeypatch.setattr(scan, "resolve_steam_id", lambda key, sid: sid)
-    monkeypatch.setattr(scan, "_read_vdf_ids", lambda p, sid: list(vdf))
-    monkeypatch.setattr(scan, "_read_api_ids", lambda key, sid: list(api))
-    monkeypatch.setattr(scan, "_read_cm_ids", lambda p: list(cm))
+    monkeypatch.setattr(scan, "_read_vdf_ids", lambda p, sid: (vdf, True))
+    monkeypatch.setattr(
+        scan, "_read_api_ids", lambda key, sid, **kw: (api, True)
+    )
+    monkeypatch.setattr(scan, "_read_cm_ids", lambda p, sid, **kw: (cm, True))
     return all_path
 
 
@@ -63,50 +60,84 @@ def test_merge_dedup_writes_numeric_sorted(
     assert all_path.read_text(encoding="utf-8") == "10\n440\n730\n999\n"
 
 
-# ── (b) floor-guard против усадки ──────────────────────────────────────────
-
-
-def test_floor_guard_blocks_suspicious_shrink(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    prev = "\n".join(str(i) for i in range(1, 101)) + "\n"  # 100 ID
-    all_path = _setup(
-        monkeypatch, tmp_path, vdf=[1], api=[], cm=[], all_txt=prev
-    )
-    with pytest.raises(SystemExit) as exc:
-        scan.main(allow_shrink=False)
-    assert exc.value.code == 1
-    # all.txt НЕ перезаписан — всё ещё 100 строк.
-    lines = all_path.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 100
-
-
-def test_allow_shrink_overrides_floor_guard(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    prev = "\n".join(str(i) for i in range(1, 101)) + "\n"
-    all_path = _setup(
-        monkeypatch, tmp_path, vdf=[1], api=[], cm=[], all_txt=prev
-    )
-    scan.main(allow_shrink=True)
-    assert all_path.read_text(encoding="utf-8") == "1\n"
-
-
-def test_non_suspicious_shrink_is_allowed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    # Усадка выше порога floor (>= 50% от prev) — легитимна, запись проходит.
-    prev = "\n".join(str(i) for i in range(1, 11)) + "\n"  # 10 ID
-    all_path = _setup(
+@pytest.mark.parametrize("allow", [True, False])
+def test_partial_preserves_even_small_losses_and_adds_new(
+    monkeypatch, tmp_path, allow
+):
+    previous = "".join(f"{i}\n" for i in range(1, 101))
+    path = _setup(
         monkeypatch,
         tmp_path,
-        vdf=[1, 2, 3, 4, 5, 6],  # 6 >= 0.5*10
+        vdf=[*range(1, 98), 101, 102, 103],
         api=[],
         cm=[],
-        all_txt=prev,
+        all_txt=previous,
     )
-    scan.main(allow_shrink=False)
-    assert all_path.read_text(encoding="utf-8") == "1\n2\n3\n4\n5\n6\n"
+    for _ in range(2):
+        with pytest.raises(SystemExit) as exc:
+            scan.main(allow_shrink=allow)
+        assert exc.value.code == 2
+        assert path.read_text() == previous + "101\n102\n103\n"
+
+
+def test_removal_requires_explicit_full_scan(monkeypatch, tmp_path):
+    path = _setup(
+        monkeypatch, tmp_path, vdf=[1], api=[1], cm=[1], all_txt="1\n2\n3\n"
+    )
+    scan.main()
+    assert path.read_text() == "1\n2\n3\n"
+    scan.main(allow_shrink=True, dry_run=True)
+    assert path.read_text() == "1\n2\n3\n"
+    scan.main(allow_shrink=True)
+    assert path.read_text() == "1\n"
+
+
+def test_partial_nonempty_cm_blocks_removal(monkeypatch, tmp_path):
+    path = _setup(
+        monkeypatch, tmp_path, vdf=[1], api=[1], cm=[1], all_txt="2\n"
+    )
+    monkeypatch.setattr(scan, "_read_cm_ids", lambda *a, **kw: ([3], False))
+    with pytest.raises(SystemExit) as exc:
+        scan.main(True)
+    assert exc.value.code == 2
+    assert path.read_text() == "1\n2\n3\n"
+
+
+def test_parallel_change_blocks_removal(monkeypatch, tmp_path):
+    path = _setup(
+        monkeypatch, tmp_path, vdf=[1], api=[1], cm=[1], all_txt="2\n"
+    )
+
+    def concurrent(*a, **kw):
+        path.write_text("2\n3\n")
+        return [1], True
+
+    monkeypatch.setattr(scan, "_read_cm_ids", concurrent)
+    with pytest.raises(SystemExit) as exc:
+        scan.main(True)
+    assert exc.value.code == 2
+    assert path.read_text() == "1\n2\n3\n"
+
+
+@pytest.mark.parametrize("bad", ["oops", "0", "-1"])
+def test_bad_previous_is_untouched(monkeypatch, tmp_path, bad):
+    path = _setup(monkeypatch, tmp_path, vdf=[1], api=[1], cm=[1], all_txt=bad)
+    with pytest.raises(SystemExit) as exc:
+        scan.main(True)
+    assert exc.value.code == 1
+    assert path.read_text() == bad
+
+
+def test_wrong_cm_account_is_ignored(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    def session(**kw):
+        assert kw == dict(interactive=False, token_only=True)
+        return nullcontext(SimpleNamespace(steam_id=123, licenses={1: 1}))
+
+    monkeypatch.setattr("app.steam.steam_cm.cm_session", session)
+    assert scan._read_cm_ids("steam", _STEAM_ID, dry_run=True) == ([], False)
 
 
 # ── (c) полностью пустой результат ──────────────────────────────────────────
@@ -141,16 +172,25 @@ def test_read_api_ids_skips_records_without_appid(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        app.steam,
-        "fetch_owned_games",
-        lambda key, sid: [{"name": "x"}, {"appid": 730, "name": "y"}],
+        steam_api,
+        "_api_get",
+        lambda url: {
+            "response": {
+                "game_count": 2,
+                "games": [{"name": "x"}, {"appid": 730, "name": "y"}],
+            }
+        },
     )
     captured: dict[int, str] = {}
     monkeypatch.setattr(
         scan, "save_game_names", lambda names: captured.update(names)
     )
     result = scan._read_api_ids("key", _STEAM_ID)
-    assert result == [730]
+    assert result == ([730], False)
+    captured.clear()
+    scan._read_api_ids("key", _STEAM_ID, dry_run=True)
+    assert not captured
+    scan._read_api_ids("key", _STEAM_ID)
     assert captured == {730: "y"}
 
 
@@ -158,12 +198,17 @@ def test_read_api_ids_name_save_failure_keeps_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        app.steam,
-        "fetch_owned_games",
-        lambda key, sid: [
-            {"appid": 730, "name": "y"},
-            {"appid": 440, "name": "z"},
-        ],
+        steam_api,
+        "_api_get",
+        lambda url: {
+            "response": {
+                "game_count": 2,
+                "games": [
+                    {"appid": 730, "name": "y"},
+                    {"appid": 440, "name": "z"},
+                ],
+            }
+        },
     )
 
     def _boom(names: dict[int, str]) -> None:
@@ -172,21 +217,7 @@ def test_read_api_ids_name_save_failure_keeps_ids(
     monkeypatch.setattr(scan, "save_game_names", _boom)
     # Сбой записи имён не должен ронять список App ID.
     result = scan._read_api_ids("key", _STEAM_ID)
-    assert result == [730, 440]
-
-
-# ── (f) floor-guard: граница ровно 50% (гард от регрессии `<`→`<=`) ─────────
-
-
-def test_floor_guard_boundary_exactly_half_is_allowed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    prev = "\n".join(str(i) for i in range(1, 11)) + "\n"  # 10 ID
-    all_path = _setup(
-        monkeypatch, tmp_path, vdf=[1, 2, 3, 4, 5], api=[], cm=[], all_txt=prev
-    )
-    scan.main(allow_shrink=False)  # 5 == 0.5*10, строгое `<` → проходит
-    assert all_path.read_text(encoding="utf-8") == "1\n2\n3\n4\n5\n"
+    assert result == ([730, 440], True)
 
 
 # ── (g) resolve_steam_id: отказ → чистый exit(1), пустой id → не резолвим ───
@@ -195,7 +226,7 @@ def test_floor_guard_boundary_exactly_half_is_allowed(
 def test_resolve_runtimeerror_exits_without_write(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    all_path = _setup(monkeypatch, tmp_path, vdf=[10], api=[], cm=[])
+    all_path = _setup(monkeypatch, tmp_path, vdf=[10], api=[10], cm=[10])
 
     def _boom(key: str, sid: str) -> str:
         raise RuntimeError("vanity resolve failed")
@@ -212,7 +243,7 @@ def test_resolve_keyerror_exits_cleanly(
 ) -> None:
     # resolve_vanity_url делает resp["steamid"]; аномальный ответ Steam
     # (success==1 без steamid) → KeyError. Должен дать чистый exit(1), не трейс.
-    all_path = _setup(monkeypatch, tmp_path, vdf=[10], api=[], cm=[])
+    all_path = _setup(monkeypatch, tmp_path, vdf=[10], api=[10], cm=[10])
 
     def _boom(key: str, sid: str) -> str:
         raise KeyError("steamid")
@@ -229,7 +260,7 @@ def test_empty_steam_id_does_not_call_resolve(
 ) -> None:
     # Пустой steam_id НЕ резолвим (иначе лишний сетевой вызов вместо локальной
     # ошибки validate «steam_id is missing»).
-    _setup(monkeypatch, tmp_path, vdf=[10], api=[], cm=[])
+    _setup(monkeypatch, tmp_path, vdf=[10], api=[10], cm=[10])
     monkeypatch.setattr(
         scan, "load_config", lambda: Config(steam_api_key="key", steam_id="")
     )
@@ -248,5 +279,17 @@ def test_empty_steam_id_does_not_call_resolve(
 
 
 def test_parse_args_allow_shrink_flag() -> None:
+    assert scan._parse_args(["--dry-run"]).dry_run
     assert scan._parse_args([]).allow_shrink is False
     assert scan._parse_args(["--allow-shrink"]).allow_shrink is True
+
+
+def test_short_api_salvages_ids_only_for_scan(monkeypatch):
+    monkeypatch.setattr(
+        steam_api,
+        "_api_get",
+        lambda url: {"response": {"game_count": 2, "games": [{"appid": 10}]}},
+    )
+    assert scan._read_api_ids("key", _STEAM_ID, dry_run=True) == ([10], False)
+    with pytest.raises(RuntimeError):
+        steam_api.fetch_owned_games("key", _STEAM_ID)
