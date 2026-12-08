@@ -261,6 +261,12 @@ All three stop honestly rather than pretending to finish: `add_free_content.py` 
 `fill_wishlist.py` backs off on Steam's rate limit and stops after five
 consecutive throttles. None report success when they stopped early.
 
+When Steam times out and new license packages appear, the demo and free
+content commands compare the requested App IDs with those packages before
+retrying. Verified IDs count as added. A `reconcile` journal event distinguishes
+ownership confirmed this way from a direct reply. If the package catalog is
+incomplete, unresolved IDs are deferred.
+
 Long store checks for free content and wishlist additions save each verified
 batch in `data/store-us-en-v1.sqlite3`. After interruption, rerun the same
 command. It reuses public store results for up to 30 hours, matches them by

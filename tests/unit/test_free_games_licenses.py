@@ -513,3 +513,77 @@ def test_run_logs_how_many_licenses_were_gained(_no_time_sleep, caplog):
     with caplog.at_level("INFO", logger="sam_automation"):
         licenses.add_licenses(client, [1, 2], batch_size=20)
     assert "лицензий на аккаунте было 1, стало 3 (+2)" in caplog.text
+
+
+def test_reconcile_checks_specific_ids_before_retry(
+    monkeypatch, _no_time_sleep
+):
+    client = _SilentGranter(1, then=[(EResult.OK, [22], [])])
+    events = []
+
+    def expand(path, packages):
+        assert packages == {1}
+        return [11, 33], True
+
+    monkeypatch.setattr(
+        "app.steam.packageinfo.expand_packages_with_status", expand
+    )
+    result = licenses.add_licenses(
+        client,
+        [11, 22, 33],
+        batch_size=2,
+        steam_path="steam",
+        journal=lambda event, **fields: events.append((event, fields)),
+    )
+    assert client.calls == [[11, 22], [22]]
+    assert result.added == [11, 22, 33]
+    assert not result.error and not result.refused
+    assert [
+        fields["confirmed"] for event, fields in events if event == "reconcile"
+    ] == [[11]]
+
+
+@pytest.mark.parametrize(
+    ("apps", "complete", "added", "deferred"),
+    [([11], False, [11], [22]), ([99], True, [], [11, 22])],
+)
+def test_unresolved_growth_is_deferred_not_refused(
+    monkeypatch, _no_time_sleep, apps, complete, added, deferred
+):
+    client = _SilentGranter(1)
+    monkeypatch.setattr(
+        "app.steam.packageinfo.expand_packages_with_status",
+        lambda *_: (apps, complete),
+    )
+    result = licenses.add_licenses(client, [11, 22], steam_path="steam")
+    assert client.calls == [[11, 22]]
+    assert result.added == added and result.deferred == deferred
+    assert not result.error and not result.refused
+
+
+def test_confirmed_saved_before_retry_is_interrupted(
+    monkeypatch, _no_time_sleep
+):
+    client = _SilentGranter(1)
+    saved = []
+    original = client.request_free_license
+
+    def request(ids):
+        if client.calls:
+            assert ids == [22]
+            raise KeyboardInterrupt
+        return original(ids)
+
+    client.request_free_license = request
+    monkeypatch.setattr(
+        "app.steam.packageinfo.expand_packages_with_status",
+        lambda *_: ([11], True),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        licenses.add_licenses(
+            client,
+            [11, 22],
+            steam_path="steam",
+            persist=lambda gid, outcome: saved.append((gid, outcome)),
+        )
+    assert saved == [(11, "added")]

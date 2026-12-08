@@ -236,6 +236,10 @@ class _Run:
     (сбрасывается ответом по существу), seen — сколько лицензий уже видели."""
 
     def __init__(self, journal: Journal = _no_journal) -> None:
+        self.steam_path = ""
+        self.persist: Callable[[int, str], None] | None = None
+        self.confirmed: set[int] = set()
+        self.saved: set[int] = set()
         self.silent = 0
         self.barren = 0
         self.limited = 0
@@ -259,6 +263,46 @@ def _is_silent(eresult: Any, granted_appids: Any) -> bool:
     )
 
 
+def _reconcile(
+    run: _Run, packages: set[int], batch: list[int], out: _BatchOutcome
+) -> list[int]:
+    """После таймаута сверяем конкретные ID. Один прирост счётчика ничего не подтверждает."""
+    from app.steam.packageinfo import expand_packages_with_status
+
+    try:
+        apps, complete = expand_packages_with_status(run.steam_path, packages)
+    except Exception as exc:
+        log.warning("Не удалось сверить новые пакеты (%s)", type(exc).__name__)
+        apps, complete = [], False
+    run.confirmed.update(apps)
+    matched = [a for a in batch if a in run.confirmed]
+    remaining = [a for a in batch if a not in run.confirmed]
+    run.journal(
+        "reconcile",
+        packages=len(packages),
+        confirmed=matched,
+        complete=complete,
+    )
+    log.info(
+        "Steam CM: после пропущенного ответа подтверждено по пакетам %d из %d",
+        len(matched),
+        len(batch),
+    )
+    out.added.extend(matched)
+    if run.persist:
+        for gid in matched:
+            run.persist(gid, "added")
+            run.saved.add(gid)
+    if not complete or not matched:
+        log.warning(
+            "Не удалось полностью сопоставить выдачу. Отложено %d",
+            len(remaining),
+        )
+        out.deferred.extend(remaining)
+        return []
+    return remaining
+
+
 def _request_batch_with_backoff(
     client: Any,
     batch: list[int],
@@ -272,7 +316,22 @@ def _request_batch_with_backoff(
     out = _BatchOutcome()
     silent = 0
     unanswered_gain = 0  # лицензий прибавилось, пока по пачке не отвечали
+    if run.confirmed:
+        # Новый пакет мог содержать также приложение из следующей пачки.
+        out.added.extend(a for a in batch if a in run.confirmed)
+        if out.added:
+            run.journal(
+                "confirmed_from_previous_package", confirmed=list(out.added)
+            )
+        batch = [a for a in batch if a not in run.confirmed]
+        if not batch:
+            return out
     while True:
+        before_packages = (
+            set(getattr(client, "licenses", None) or ())
+            if run.steam_path
+            else set()
+        )
         started = time.monotonic()
         try:
             eresult, granted_appids, _granted_packageids = (
@@ -336,6 +395,18 @@ def _request_batch_with_backoff(
                 if not batch:
                     return out
             gain = run.gain(client)
+            if run.steam_path:
+                packages = (
+                    set(getattr(client, "licenses", None) or ())
+                    - before_packages
+                )
+                if packages:
+                    batch = _reconcile(run, packages, batch, out)
+                    if not batch:
+                        run.silent = run.barren = 0
+                        return out
+                    silent = run.silent = run.barren = 0
+                    continue
             if rate_limited:
                 run.silent = 0
                 continue
@@ -423,6 +494,7 @@ def add_licenses(
     appids: list[int],
     *,
     batch_size: int = BATCH_SIZE,
+    steam_path: str = "",
     persist: Callable[[int, str], None] | None = None,
     journal: Journal = _no_journal,
 ) -> AddResult:
@@ -458,6 +530,8 @@ def add_licenses(
     batches = _batches(appids, batch_size)
     late = _LateGrants(client, journal)
     run = _Run(journal)
+    run.steam_path = steam_path
+    run.persist = persist
     before = run.seen = _license_count(client)
     journal("start", pending=len(appids), licenses=before)
     finished = False
@@ -511,7 +585,8 @@ def _add_batches(
         # выданное до стопа (поздние ответы) тоже сохраняется
         if persist is not None:
             for appid in outcome.added:
-                persist(appid, "added")
+                if appid not in run.saved:
+                    persist(appid, "added")
             for appid in outcome.refused:
                 persist(appid, "refused")
             for appid in outcome.error:

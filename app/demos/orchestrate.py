@@ -153,7 +153,11 @@ def add(
             log.info("Нет кандидатов к добавлению")
             return licenses.AddResult()
         result = licenses.add_licenses(
-            client, pending, persist=_persist, journal=Journal("demos")
+            client,
+            pending,
+            steam_path=steam_path,
+            persist=_persist,
+            journal=Journal("demos"),
         )
 
     for appid in result.added:
