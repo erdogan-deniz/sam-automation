@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import time
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -56,6 +55,95 @@ def _guard_action(confirmation_type: int) -> str:
     return "skip"
 
 
+def _submit_guard_code(
+    client: Any,
+    client_id: int,
+    steamid: int,
+    ctype: int,
+    auto_code: str | None,
+    prompt: str,
+) -> bool:
+    """True означает, что можно запросить результат входа."""
+    from steam.enums import EResult
+
+    for attempt in range(3):
+        code = (
+            auto_code if auto_code and attempt == 0 else input(prompt).strip()
+        )
+        upd = client.send_um_and_wait(
+            "Authentication.UpdateAuthSessionWithSteamGuardCode#1",
+            {
+                "client_id": client_id,
+                "steamid": steamid,
+                "code": code,
+                "code_type": ctype,
+            },
+            timeout=15,
+        )
+        if upd is None:
+            log.warning("IAuthService: Steam не ответил на отправку кода")
+            return False
+        er = upd.header.eresult
+        # Повтор запроса ещё не подтверждает вход. Проверяем результат через Poll.
+        if er in (EResult.OK, EResult.DuplicateRequest):
+            return True
+        if er not in (
+            EResult.InvalidLoginAuthCode,
+            EResult.ExpiredLoginAuthCode,
+            EResult.TwoFactorCodeMismatch,
+        ):
+            log.warning(
+                "IAuthService: Steam отклонил запрос (%s). Попробуйте позже.",
+                er,
+            )
+            return False
+        log.warning("IAuthService: код отклонён (%s)", er)
+        prompt = "\n[Steam JWT] Введи свежий код: "
+    return False
+
+
+def _poll_tokens(
+    client: Any,
+    client_id: int,
+    request_id: bytes,
+    interval: float,
+    attempts: int,
+    *,
+    for_steam_client: bool,
+) -> tuple[str, str] | None:
+    """CM входит по refresh_token. Для веб-сессии нужен access_token."""
+    from steam.enums import EResult
+
+    for _ in range(attempts):
+        client.sleep(interval)
+        poll = client.send_um_and_wait(
+            "Authentication.PollAuthSessionStatus#1",
+            {"client_id": client_id, "request_id": request_id},
+            timeout=15,
+        )
+        if poll is None:
+            continue
+        if poll.header.eresult == EResult.FileNotFound:
+            log.warning(
+                "IAuthService: Steam не нашёл сессию входа (9). Не повторяйте запросы подряд. Попробуйте позже."
+            )
+            return None
+        if poll.header.eresult != EResult.OK:
+            log.warning(
+                "IAuthService: проверка входа отклонена Steam (%s)",
+                poll.header.eresult,
+            )
+            return None
+        body = poll.body
+        client_id = body.new_client_id or client_id
+        if (for_steam_client and body.refresh_token) or (
+            not for_steam_client and body.access_token
+        ):
+            return body.access_token, body.refresh_token
+    log.warning("IAuthService: время ожидания токена входа истекло")
+    return None
+
+
 def _jwt_web_cookies(
     username: str,
     password: str,
@@ -69,14 +157,14 @@ def _jwt_web_cookies(
       1. RSA-шифрует пароль (PKCS1_v1.5 с ключом от Steam)
       2. BeginAuthSessionViaCredentials → получает client_id + request_id
       3. Если нужен 2FA/email код — запрашивает у пользователя
-      4. PollAuthSessionStatus → access_token (JWT)
+      4. PollAuthSessionStatus → refresh_token для CM или access_token для сайта
       5. Формирует steamLoginSecure = "{steamid}||{access_token}"
 
     for_steam_client=True выпускает токен с platform_type=SteamClient (для логона
     в CM); иначе WebBrowser-scope (для веб-кук). Это РАЗНЫЕ scope — кэшируются в
     разные файлы, иначе CM-логон даёт AccessDenied на веб-токене.
 
-    Возвращает dict с JWT-совместимым steamLoginSecure.
+    Возвращает refresh_token для CM или steamLoginSecure для сайта.
     """
     import json
 
@@ -209,7 +297,6 @@ def _jwt_web_cookies(
         request_id = b.request_id
         steamid = str(b.steamid)
         interval = max(b.interval or 5.0, 1.0)
-        begun_at = time.monotonic()
         log.debug(
             "IAuthService: Begin OK, подтверждения=%s, interval=%s",
             [int(c.confirmation_type) for c in b.allowed_confirmations],
@@ -246,42 +333,9 @@ def _jwt_web_cookies(
                 auto_code = None
                 prompt = "\n[Steam JWT] Введи код из email: "
 
-            accepted = False
-            for _try in range(3):
-                code = (
-                    auto_code
-                    if (auto_code and _try == 0)
-                    else input(prompt).strip()
-                )
-                auto_code = None  # следующие попытки — только ручной ввод
-                upd = client.send_um_and_wait(
-                    "Authentication.UpdateAuthSessionWithSteamGuardCode#1",
-                    {
-                        "client_id": client_id,
-                        "steamid": int(steamid),
-                        "code": code,
-                        "code_type": ctype,
-                    },
-                    timeout=15,
-                )
-                if upd is None:
-                    log.warning(
-                        "IAuthService: нет ответа от сервера, пробую снова"
-                    )
-                    continue
-                er = upd.header.eresult
-                # eresult=29 (DuplicateRequest) — код уже принят Steam ранее
-                if er == EResult.OK or int(er) == 29:
-                    accepted = True
-                    break
-                log.warning(
-                    "IAuthService: код отклонён (%s) — введи новый код",
-                    getattr(er, "name", er),
-                )
-                prompt = "\n[Steam JWT] Введи свежий код: "
-
-            if not accepted:
-                log.warning("IAuthService: код не принят после 3 попыток")
+            if not _submit_guard_code(
+                client, client_id, int(steamid), ctype, auto_code, prompt
+            ):
                 client.disconnect()
                 return None
         elif needs_confirm:
@@ -294,50 +348,29 @@ def _jwt_web_cookies(
         # Внешнее подтверждение требует времени на действие пользователя —
         # даём более длинное окно поллинга.
         poll_attempts = 30 if needs_confirm else 15
-        access_token = refresh_token = ""
-        for _attempt in range(poll_attempts):
-            client.sleep(interval)
-            poll = client.send_um_and_wait(
-                "Authentication.PollAuthSessionStatus#1",
-                {"client_id": client_id, "request_id": request_id},
-                timeout=15,
-            )
-            if poll is None:
-                continue
-            if poll.header.eresult != EResult.OK:
-                log.debug(
-                    "IAuthService: poll eresult=%s (%s) через %.0f с "
-                    "после Begin, попытка %d",
-                    poll.header.eresult,
-                    poll.header.error_message,
-                    time.monotonic() - begun_at,
-                    _attempt + 1,
-                )
-                break
-            p = poll.body
-            if p.access_token:
-                access_token = p.access_token
-                refresh_token = p.refresh_token or ""
-                break
-            if p.had_remote_interaction:
-                log.info("IAuthService: ожидаю подтверждения в Steam Mobile...")
-
+        tokens = _poll_tokens(
+            client,
+            client_id,
+            request_id,
+            interval,
+            poll_attempts,
+            for_steam_client=for_steam_client,
+        )
         client.disconnect()
-
-        if not access_token or not steamid:
-            log.warning("IAuthService: токены не получены")
+        if tokens is None or not steamid.isdecimal() or int(steamid) <= 0:
             return None
-
+        access_token, refresh_token = tokens
         if refresh_token:
             _save_jwt_refresh(steamid, refresh_token, cache_file)
-
-        cookie_val = f"{steamid}||{access_token}"
-        log.info("IAuthService: JWT получен для steamid=%s", steamid)
-        # refresh_token нужен CM-логону (ClientLogon.access_token = refresh_token).
-        return {"steamLoginSecure": cookie_val, "refresh_token": refresh_token}
+        if for_steam_client:
+            return {"refresh_token": refresh_token}
+        return {
+            "steamLoginSecure": f"{steamid}||{access_token}",
+            "refresh_token": refresh_token,
+        }
 
     except Exception as e:
-        log.warning("IAuthService: ошибка: %s", e)
+        log.warning("IAuthService: ошибка: %s", type(e).__name__)
         try:
             client.disconnect()
         except Exception:
