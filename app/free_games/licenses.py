@@ -338,8 +338,13 @@ def _request_batch_with_backoff(
                 client.request_free_license(batch)
             )
         except Exception as e:
-            log.warning("Steam CM: request_free_license упал: %s", e)
-            run.journal("request", asked=list(batch), result=f"exception: {e}")
+            from app.redaction import redact
+
+            detail = redact(str(e))
+            log.warning("Steam CM: request_free_license упал: %s", detail)
+            run.journal(
+                "request", asked=list(batch), result=f"exception: {detail}"
+            )
             out.error += batch
             return out
         run.journal(

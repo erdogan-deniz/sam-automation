@@ -6,6 +6,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from app.redaction import RedactRecord
+
 LOG_DIR = Path(__file__).parent.parent / "logs"
 
 # Решение владельца 19.10.2026 (B-3): в папке каждого скрипта — 5 последних
@@ -129,6 +131,7 @@ def setup_logging(
     ensure_utf8_stdout()
     console = logging.StreamHandler(sys.stdout)
     console.setLevel(logging.DEBUG if verbose else logging.INFO)
+    console.addFilter(RedactRecord())
     console.setFormatter(fmt)
     logger.addHandler(console)
 
@@ -138,6 +141,7 @@ def setup_logging(
         log_dir, timestamp, max_bytes=LOG_MAX_BYTES, keep=LOG_KEEP_FILES
     )
     file_handler.setLevel(logging.DEBUG)
+    file_handler.addFilter(RedactRecord())
     file_handler.setFormatter(fmt)
     logger.addHandler(file_handler)
 

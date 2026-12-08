@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 
 from app.config import Config
+from app.redaction import redact
 
 log = logging.getLogger("sam_automation")
 
@@ -44,8 +45,8 @@ def _ps_single_quote(s: str) -> str:
 def toast(title: str, message: str) -> None:
     """Показывает Windows toast-уведомление. Молчаливо игнорирует ошибки."""
     script = _PS_TEMPLATE.format(
-        title=_ps_single_quote(title),
-        message=_ps_single_quote(message),
+        title=_ps_single_quote(redact(title)),
+        message=_ps_single_quote(redact(message)),
         app_id=_ps_single_quote(_APP_ID),
     )
     try:
@@ -80,6 +81,7 @@ def send_telegram(text: str, cfg: Config) -> None:
         return
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+    text = redact(text.replace(token, "<token>"))
     data = urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode()
     req = urllib.request.Request(url, data=data)
     try:
@@ -87,5 +89,5 @@ def send_telegram(text: str, cfg: Config) -> None:
     except Exception as e:
         # Токен — часть URL, а исключения urllib (напр. InvalidURL) включают
         # URL в __str__: вырезаем токен из текста при любой причине сбоя.
-        detail = str(e).replace(token, "<token>")
+        detail = redact(str(e).replace(token, "<token>"))
         log.warning("Telegram уведомление не отправлено: %s", detail)
