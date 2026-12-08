@@ -241,3 +241,11 @@ def test_extract_handles_crlf_and_bom() -> None:
 
 def test_vdf_skips_zero():
     assert _extract_app_ids_from_vdf(_make_vdf(0, 10)) == [10]
+
+
+def test_partial_vdf_keeps_ids_but_disables_removal():
+    from app.steam.steam_local import _parse_library
+
+    text = '"Software" { "Valve" { "Steam" { "apps" { "1" {} } } } }'
+    assert _parse_library(text) == ([1], True)
+    assert _parse_library(text[:-1]) == ([1], False)

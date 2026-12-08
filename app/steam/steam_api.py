@@ -144,10 +144,18 @@ def _api_get(url: str) -> dict:
 
 
 def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:
+    return fetch_owned_games_with_status(
+        api_key, steam_id, allow_partial=False
+    )[0]
+
+
+def fetch_owned_games_with_status(
+    api_key: str, steam_id: str, *, allow_partial: bool = True
+) -> tuple[list[dict], bool]:
     """Получает список всех игр пользователя.
 
     Returns:
-        Список словарей с ключами: appid, name, playtime_forever, ...
+        Список игр и признак совпадения числа уникальных ID с ответом Steam.
         Пустой список — только когда Steam сообщил, что игр нет
         (явный game_count=0).
 
@@ -171,7 +179,11 @@ def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:
         resp = _api_get(url).get("response", {})
         games = resp.get("games", [])
         if games:
-            if "game_count" in resp and resp["game_count"] != len(games):
+            if (
+                not allow_partial
+                and "game_count" in resp
+                and resp["game_count"] != len(games)
+            ):
                 raise RuntimeError("GetOwnedGames вернул неполный список игр")
             break
         if "game_count" not in resp:
@@ -181,7 +193,7 @@ def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:
         count = resp["game_count"]
         if count == 0:
             log.warning("У аккаунта %s нет игр", steam_id)
-            return []
+            return [], True
         log.warning(
             "Steam API: game_count=%d, но список games пуст для %s "
             "(попытка %d/%d)",
@@ -201,11 +213,21 @@ def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:
 
     # Одна запись без валидного appid не должна ронять источник: потребитель
     # (scan/boost) обращается к g["appid"] напрямую → иначе KeyError на прогоне.
-    valid = [g for g in games if g.get("appid") is not None]
+    valid = [
+        g
+        for g in games
+        if isinstance(g, dict)
+        and type(g.get("appid")) is int
+        and g["appid"] > 0
+    ]
     dropped = len(games) - len(valid)
     if dropped:
         log.warning(
             "Steam API: отброшено %d записей игр без валидного appid", dropped
         )
 
-    return valid
+    return valid, (
+        not dropped
+        and type(resp.get("game_count")) is int
+        and resp["game_count"] == len({g["appid"] for g in valid})
+    )

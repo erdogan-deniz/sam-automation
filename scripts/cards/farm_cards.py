@@ -341,28 +341,24 @@ def main() -> int:
         sys.exit(1)
 
     try:
-        games_with_drops = fetch_games_with_card_drops(cookies, steam_id)
-    except AuthError:
-        # Протухшие куки — НЕ то же самое, что "пагинация честно закончилась
-        # пустым результатом". Обновляем один раз неинтерактивно и повторяем,
-        # иначе ложно доложим "всё уже собрано" на самом деле мёртвой сессии.
-        log.warning("Сессия истекла при поиске игр с дропами — обновляю куки")
-        fresh = get_web_cookies(cfg.steam_id, interactive=False, refresh=True)
-        if not fresh:
-            log.error(
-                "Не удалось обновить Steam-куки — сессия протухла, нужен "
-                "интерактивный вход:\n"
-                "  python scripts/cards/farm_cards.py"
-            )
-            sys.exit(1)
-        cookies = fresh
         try:
             games_with_drops = fetch_games_with_card_drops(cookies, steam_id)
-        except AuthError as e:
-            log.error(
-                "Сессия всё ещё недействительна после обновления куки: %s", e
+        except AuthError:
+            log.warning(
+                "Сессия истекла при поиске игр с дропами — обновляю куки"
             )
-            sys.exit(1)
+            fresh = get_web_cookies(
+                cfg.steam_id, interactive=False, refresh=True
+            )
+            if not fresh:
+                raise AuthError(
+                    "Не удалось обновить Steam-куки. Нужен интерактивный вход."
+                ) from None
+            cookies = fresh
+            games_with_drops = fetch_games_with_card_drops(cookies, steam_id)
+    except RuntimeError as exc:
+        log.error("Проверка карточек не завершена: %s", exc)
+        sys.exit(1)
 
     if not games_with_drops:
         log.info("Нет игр с оставшимися card drops — всё уже получено!")

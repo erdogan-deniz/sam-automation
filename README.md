@@ -140,7 +140,18 @@ python scripts/achievements/farm_achievements.py
 #                      e.g. after new achievements were added to them
 ```
 
+Scanning keeps previously recorded IDs by default. Run
+`python scripts/scan_library.py --dry-run --allow-shrink` to inspect missing IDs
+without changing the list or name cache. Omit `--dry-run` only if you want to
+remove those IDs. Removal requires all three sources to pass consistency checks
+and the list to stay unchanged during the scan. Exit code 2 means a partial
+scan. New IDs can still be saved, and old IDs are retained.
+
 ### Card farming (CLI)
+
+Discovery checks the signed-in account and follows the badge pages. If Steam
+returns a login screen, an incomplete list or no readable counters, the command
+reports an error before starting games. An expired session gets one refresh.
 
 ```bash
 # Start farming (idles games until all remaining card drops are collected)
