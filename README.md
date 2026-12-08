@@ -50,11 +50,14 @@ steam_api_key: "YOUR_API_KEY"
 steam_id:      "YOUR_STEAM_ID"
 ```
 
-## Upgrading to 1.21.0
+## Upgrading to 1.22.0
 
 Stop older runs and back up config.yaml and data before switching versions.
 Install the updated requirements in the environment you will use. Keep the
-existing config and progress files. Rebuild any saved wishlist cleanup list
+existing config and progress files. For optional QR sign-in, install Tcl/Tk
+with Python and follow the [sign-in instructions](#sign-in-to-steam-cm-with-a-qr-code).
+
+If upgrading from before 1.21.0, rebuild any saved wishlist cleanup list
 with a dry run before using --remove --saved.
 
 Windows encrypts existing session files on first use. Returning to an older
@@ -64,6 +67,26 @@ version or changing Windows accounts may require signing in again. See
 ## Usage
 
 Flag names are case-insensitive in every script: `--RESET` is `--reset`.
+
+### Sign in to Steam CM with a QR code
+
+Run this command when you need a new client session. Install the current
+requirements first and set `steam_id` in `config.yaml`. The window needs
+Python with Tcl/Tk and an interactive Windows desktop.
+
+```bash
+python scripts/login_qr.py
+```
+
+Scan the code in Steam Guard. Check that the request matches the sign-in you
+started on this PC. The program requests a Steam client session under the
+device name SAM Automation. Decline unexpected requests. Keep the QR private.
+Press Escape or close the window to cancel. The attempt expires after five minutes.
+
+The command checks the configured account, signs in to Steam CM and waits for
+the license list before replacing the encrypted client session. Subsequent
+runs can reuse it without a saved password. Browser cookies stay separate.
+Unattended jobs never open this window.
 
 ### Achievements (CLI)
 
@@ -283,6 +306,7 @@ sam-automation/
 │   ├── unlock_result.py    # Achievement unlock result type
 │   └── validator.py        # Pre-run config/param validation
 ├── scripts/
+│   ├── login_qr.py               # Sign in to Steam CM with Steam Guard
 │   ├── scan_library.py           # Collect App IDs (VDF + API + CM) → data/games/ids/all.txt
 │   ├── achievements/
 │   │   └── farm_achievements.py  # Main achievement unlock loop

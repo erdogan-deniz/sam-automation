@@ -4,6 +4,11 @@
 
 - **Пароль Steam и TOTP `shared_secret`** — в Windows Credential Manager через
   `keyring` (`app/auth/credentials.py`). Никогда в открытом виде на диске.
+- **Вход по QR** запускается командой `python scripts/login_qr.py`. QR даёт
+  доступ к подтверждению входа. Не пересылайте его и не публикуйте снимки окна.
+  Проверьте запрос в Steam Guard. Если сведения расходятся, отклоните запрос.
+  Программа рисует код локально в памяти. После проверки аккаунта имя входа
+  сохраняется вместе с клиентским токеном под защитой Windows.
 - **Refresh-токены и веб-сессия** лежат в AppData/Roaming/steamctl профиля Windows.
   Файлы jwt_refresh.json, jwt_refresh_client.json, manual_cookie.txt и
   remember_login.txt защищены Windows DPAPI для текущего пользователя.
