@@ -81,7 +81,7 @@ def test_boost_loop_marks_done_skip_and_spares_known(monkeypatch):
         {"appid": 20, "name": "B", "playtime_forever": 0, "known": False},
         {"appid": 30, "name": "C", "playtime_forever": 0, "known": False},
     ]
-    boost._boost_loop(games, _cfg(playtime_idle_duration=7))
+    assert boost._boost_loop(games, _cfg(playtime_idle_duration=7)) == 1
 
     # unknown-выживший → done; known-выживший НЕ пишем; провал → skip (on_failed)
     assert done == [20]
@@ -111,7 +111,7 @@ def test_boost_loop_blind_run_does_not_persist_done(monkeypatch):
     )
 
     games = [{"appid": 10, "name": "A", "playtime_forever": 0, "known": False}]
-    boost._boost_loop(games, _cfg(), persist_done=False)
+    assert boost._boost_loop(games, _cfg(), persist_done=False) == 0
 
     assert done == []  # слепой прогон ничего не хоронит в done
 
@@ -260,7 +260,7 @@ def test_boost_loop_ctrl_c_kills_active_without_marking_done(monkeypatch):
         {"appid": 10, "name": "A", "playtime_forever": 0, "known": False},
         {"appid": 20, "name": "B", "playtime_forever": 0, "known": False},
     ]
-    boost._boost_loop(games, _cfg())  # не должно пробросить наружу
+    assert boost._boost_loop(games, _cfg()) == 130
 
     assert done == []  # ничего не помечено done
     assert len(killed) == 2  # все активные убиты

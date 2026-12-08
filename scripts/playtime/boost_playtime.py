@@ -246,7 +246,7 @@ def _teardown(active: dict[int, subprocess.Popen]) -> None:
             return
 
 
-def _boost_loop(games: list[dict], cfg: Any, persist_done: bool = True) -> None:
+def _boost_loop(games: list[dict], cfg: Any, persist_done: bool = True) -> int:
     """Batch-цикл: запустить N игр → ждать playtime_idle_duration → убить всех → следующий батч.
 
     persist_done=False (слепой прогон, owned-games пуст) → unknown-выжившие НЕ
@@ -356,9 +356,17 @@ def _boost_loop(games: list[dict], cfg: Any, persist_done: bool = True) -> None:
         # статус уже честно посчитан, крашиться после этого некрасиво и
         # бесполезно.
         log.exception("Не удалось сформировать финальный отчёт.")
+        return 130 if status == "interrupted" else 1
+    if status == "interrupted":
+        return 130
+    return (
+        0
+        if status == "ok" and not failed_count and boosted_count == total
+        else 1
+    )
 
 
-def main() -> None:
+def main() -> int:
     """Точка входа: парсит аргументы CLI и запускает цикл набивки playtime."""
     args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
 
@@ -437,8 +445,8 @@ def main() -> None:
             print(f"{g['appid']:>10}  [{pt:>3} мин]  —  {g.get('name', '?')}")
         sys.exit(0)
 
-    _boost_loop(games, cfg, persist_done=not blind)
+    return _boost_loop(games, cfg, persist_done=not blind)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
