@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import http.cookiejar
 import logging
@@ -160,7 +161,8 @@ def fetch_games_with_card_drops(
     opener = _make_opener(cookies)
     results: list[tuple[int, int]] = []
     page = 1
-    prev_html_size = 0  # для детектирования повторяющихся страниц
+    seen_pages: set[bytes] = set()
+    seen_games: set[int] = set()
     consec_failures = 0  # подряд нечитаемых страниц
 
     while True:
@@ -201,22 +203,17 @@ def fetch_games_with_card_drops(
                     consec_failures,
                 )
                 break
-            # Пропущенная страница обнуляет size-эвристику: иначе следующая
-            # хорошая страница ложно сравнится с несоседней и оборвёт скрейп.
-            prev_html_size = -1
             page += 1
             continue
         consec_failures = 0
 
         log.debug("Получено %d байт для стр. %d", len(html), page)
 
-        # Детектируем повторяющиеся страницы (Steam возвращает последнюю страницу снова)
-        if page > 1 and len(html) == prev_html_size:
-            log.debug(
-                "Стр. %d: размер совпадает с предыдущей — конец пагинации", page
-            )
+        fingerprint = hashlib.sha256(html.encode()).digest()
+        if fingerprint in seen_pages:
+            log.debug("Повтор страницы значков, конец пагинации")
             break
-        prev_html_size = len(html)
+        seen_pages.add(fingerprint)
 
         # Определяем причину пустого результата: приватный профиль vs. конец пагинации
         if "profile_private" in html or "This profile is private" in html:
@@ -256,7 +253,10 @@ def fetch_games_with_card_drops(
             parser.badge_row_count,
             len(parser.games),
         )
-        results.extend(parser.games)
+        for gid, count in parser.games:
+            if gid > 0 and gid not in seen_games:
+                seen_games.add(gid)
+                results.append((gid, count))
 
         page += 1
         time.sleep(_REQUEST_DELAY)

@@ -260,11 +260,12 @@ def test_api_get_non_429_http_error_not_retried(
 # ── C3: отсутствие response/games и game_count>0 при пустом games ───────────
 
 
-def test_fetch_owned_games_missing_response_returns_empty(
+def test_fetch_owned_games_missing_response_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(steam_api, "_api_get", lambda url: {})
-    assert steam_api.fetch_owned_games("key", _VALID_ID) == []
+    with pytest.raises(RuntimeError):
+        steam_api.fetch_owned_games("key", _VALID_ID)
 
 
 def test_fetch_owned_games_missing_games_key_returns_empty(

@@ -21,7 +21,7 @@ from app.steam.steam_local import find_steam_path
 log = logging.getLogger("sam_automation")
 
 
-def discover() -> list[int]:
+def discover(*, steam_path: str = "") -> list[int]:
     """Фаза discover: витрина Demos → candidates.txt минус owned/added/refused.
 
     owned вычисляется из client.licenses живой CM-сессии (authoritative для
@@ -34,7 +34,7 @@ def discover() -> list[int]:
     discovered = discovery.discover_candidates()
     log.info("Store search: всего обнаружено кандидатов: %d", len(discovered))
 
-    steam_path = find_steam_path()
+    steam_path = steam_path or find_steam_path() or ""
     owned: set[int] = set()
     if steam_path:
         with cm_session() as client:
@@ -87,7 +87,9 @@ def _without_owned(
     return left
 
 
-def add(*, limit: int | None = None) -> licenses.AddResult:
+def add(
+    *, steam_path: str = "", limit: int | None = None
+) -> licenses.AddResult:
     """Фаза add: request_free_license батчами по candidates.txt (resume-aware).
 
     persist инкрементально (по каждому батчу add_licenses) переживает килл
@@ -114,7 +116,7 @@ def add(*, limit: int | None = None) -> licenses.AddResult:
         log.info("Нет кандидатов к добавлению")
         return licenses.AddResult()
 
-    steam_path = find_steam_path()
+    steam_path = steam_path or find_steam_path() or ""
     if not steam_path:
         raise RuntimeError(
             "Папка Steam не найдена — не узнать, что уже в библиотеке; "
@@ -170,27 +172,30 @@ def run(
     list_only: bool,
     limit: int | None,
     cfg: Any,
-) -> None:
+) -> int:
     """Точка входа: dry-run по умолчанию, реально добавляет только при do_add=True.
 
     discover() и add() (если do_add) выполняются под общим try/except —
     Ctrl+C/исключение ВО ВРЕМЯ discover() (включая CM-логин) даёт честный
     status="interrupted"/"error", а не сырой трейсбек мимо отчёта.
     """
+    paths = (
+        {"steam_path": cfg.steam_path} if getattr(cfg, "steam_path", "") else {}
+    )
     if list_only:
         listed_candidates = state.load_candidates()
         for appid in listed_candidates:
             print(appid)
         log.info("Кандидатов в candidates.txt: %d", len(listed_candidates))
-        return
+        return 0
 
     status: Literal["ok", "interrupted", "error", "dry_run"] = "ok"
     candidates: list[int] = []
     result = licenses.AddResult()
     try:
-        candidates = discover()
+        candidates = discover(**paths)
         if do_add:
-            result = add(limit=limit)
+            result = add(limit=limit, **paths)
     except KeyboardInterrupt:
         status = "interrupted"
         log.info("Прервано (Ctrl+C).")
@@ -213,7 +218,7 @@ def run(
             # (BaseException) не должен пробрасываться из run() сырым
             # трейсбеком — статус уже честно посчитан.
             log.exception("Не удалось сформировать финальный отчёт.")
-        return
+        return 0
 
     try:
         report.report_result(
@@ -231,3 +236,12 @@ def run(
         )
     except BaseException:
         log.exception("Не удалось сформировать финальный отчёт.")
+
+    return (
+        130
+        if status == "interrupted"
+        else int(
+            status == "error"
+            or bool(result.error or result.session_dead or result.stalled)
+        )
+    )

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import math
 from collections.abc import Sequence
 
 
@@ -25,3 +27,19 @@ def casefold_options(argv: Sequence[str]) -> list[str]:
         name, sep, value = arg.partition("=")
         out.append(name.lower() + sep + value)
     return out
+
+
+def nonnegative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("лимит должен быть не меньше нуля")
+    return number
+
+
+def interval_seconds(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError(
+            "нужен конечный неотрицательный интервал"
+        )
+    return number

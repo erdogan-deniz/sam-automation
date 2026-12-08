@@ -1,19 +1,18 @@
 """Комиссия маркета Steam в целых минимальных единицах валюты (B-16).
 
-Формула снята на 101 активном лоте владельца 19.10.2026 (100 % совпадений):
-    покупатель = на_руки + max(m, ⌊5 % × на_руки⌋) + max(m, ⌊10 % × на_руки⌋)
-m — минимальная комиссия валюты: для рублей 84 коп. (1 цент в рублях), а не
-1 коп. На странице маркета `wallet_fee_minimum` больше нет, поэтому m лежит в
-таблице; валюта вне таблицы — отказ, а не догадка. Float не используется.
+Покупатель платит сумму продавца плюс две комиссии (5 и 10 процентов).
+Минимум каждой части проверяем по действующим лотам в валюте кошелька.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterable
 
 from app.exceptions import SAMError
 
 # eCurrency Steam -> минимальная комиссия в минимальных единицах валюты.
 _MIN_FEE: dict[int, int] = {
-    5: 84,  # RUB, снято живьём 19.10.2026
+    5: 83,  # RUB, резервное значение по сверке 08.12.2026
 }
 
 
@@ -50,3 +49,24 @@ def received_from_buyer(price: int, m: int) -> int:
         else:
             hi = mid - 1
     return lo
+
+
+def infer_minimum(samples: Iterable[tuple[int, int, int]]) -> int | None:
+    """(На руки, комиссия Steam, комиссия издателя) в одной валюте за штуку."""
+    minimum = None
+    upper = None
+    for net, steam, publisher in samples:
+        if net <= 0:
+            raise SAMError("Некорректная цена лота")
+        for actual, percent in ((steam, 5), (publisher, 10)):
+            floor = net * percent // 100
+            if actual < floor or actual <= 0:
+                raise SAMError("Комиссия лота не соответствует формуле Steam")
+            upper = actual if upper is None else min(upper, actual)
+            if actual > floor:
+                if minimum is not None and minimum != actual:
+                    raise SAMError("Лоты дают разные минимумы комиссии Steam")
+                minimum = actual
+    if minimum is not None and upper is not None and minimum > upper:
+        raise SAMError("Комиссии лотов противоречат друг другу")
+    return minimum

@@ -4,7 +4,14 @@
 
 - **Пароль Steam и TOTP `shared_secret`** — в Windows Credential Manager через
   `keyring` (`app/auth/credentials.py`). Никогда в открытом виде на диске.
-- **Refresh-токены** (`jwt_refresh*.json`) — в `%APPDATA%/steamctl`, вне репозитория.
+- **Refresh-токены и веб-сессия** лежат в AppData/Roaming/steamctl профиля Windows.
+  Файлы jwt_refresh.json, jwt_refresh_client.json, manual_cookie.txt и
+  remember_login.txt защищены Windows DPAPI для текущего пользователя.
+  При первом чтении старого файла программа проверяет расшифровку и атомарно
+  заменяет исходник. Не переименовывайте файлы. При переходе на старую версию
+  программы или другой профиль может потребоваться повторный вход.
+  DPAPI не защищает от программ, работающих от имени того же пользователя.
+  Старые резервные копии могут содержать открытые токены.
 - **`config.yaml`** (содержит `steam_api_key`, `steam_id`) — в `.gitignore`,
   **никогда не коммитить**. Трекается только `config.example.yaml`. Не обходить
   через `git add -f`: pre-commit-хук `forbid-config-yaml` блокирует его попадание

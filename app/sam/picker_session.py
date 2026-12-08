@@ -18,6 +18,7 @@ from .win32_utils import (
     _get_sam_game_pids,
     _is_window_enabled,
     _kill_pid,
+    belongs_to,
 )
 
 log = logging.getLogger("sam_automation")
@@ -175,7 +176,11 @@ class PickerSession:
         # Шаг 1: ждём новый PID (poll каждые 30мс — Win32 API мгновенный)
         while time.time() < deadline:
             time.sleep(0.03)
-            new_pids = _get_sam_game_pids() - existing_pids
+            new_pids = {
+                pid
+                for pid in _get_sam_game_pids() - existing_pids
+                if belongs_to(pid, {self.picker_pid})
+            }
             if new_pids:
                 found_pid = new_pids.pop()
                 break
@@ -185,6 +190,8 @@ class PickerSession:
             # scheduling дочернего процесса) — если да, не бросаем сиротой.
             time.sleep(0.1)
             for late_pid in _get_sam_game_pids() - existing_pids:
+                if not belongs_to(late_pid, {self.picker_pid}):
+                    continue
                 try:
                     _kill_pid(late_pid)
                 except Exception as kill_err:

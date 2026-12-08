@@ -126,19 +126,17 @@ def test_prepare_progress_reset_clears_all(
 ) -> None:
     called: list[str] = []
     monkeypatch.setattr(farm, "clear_progress", lambda: called.append("all"))
-    monkeypatch.setattr(farm, "clear_error_ids", lambda: called.append("err"))
     farm._prepare_progress(farm._build_parser().parse_args(["--reset"]))
     assert called == ["all"]
 
 
-def test_prepare_progress_retry_errors_clears_only_errors(
+def test_prepare_progress_retry_errors_preserves_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     called: list[str] = []
     monkeypatch.setattr(farm, "clear_progress", lambda: called.append("all"))
-    monkeypatch.setattr(farm, "clear_error_ids", lambda: called.append("err"))
     farm._prepare_progress(farm._build_parser().parse_args(["--retry-errors"]))
-    assert called == ["err"]
+    assert called == []
 
 
 def test_prepare_progress_noop_without_flags(
@@ -146,7 +144,6 @@ def test_prepare_progress_noop_without_flags(
 ) -> None:
     called: list[str] = []
     monkeypatch.setattr(farm, "clear_progress", lambda: called.append("all"))
-    monkeypatch.setattr(farm, "clear_error_ids", lambda: called.append("err"))
     farm._prepare_progress(farm._build_parser().parse_args([]))
     assert called == []
 
@@ -236,7 +233,6 @@ def _run_one(
         "done": [],
         "error": [],
         "no_ach": [],
-        "unmark_no_ach": [],
     }
     monkeypatch.setattr(farm, "process_game", lambda *a, **k: result)
     monkeypatch.setattr(farm, "mark_done", lambda g: calls["done"].append(g))
@@ -245,11 +241,6 @@ def _run_one(
     )
     monkeypatch.setattr(
         farm, "mark_no_achievements", lambda g: calls["no_ach"].append(g)
-    )
-    monkeypatch.setattr(
-        farm,
-        "unmark_no_achievements",
-        lambda g: calls["unmark_no_ach"].append(g),
     )
     monkeypatch.setattr(farm, "close_game", lambda app: None)
     ret = farm._process_one_game(
@@ -291,15 +282,14 @@ def test_process_one_game_unlock_marks_done(
     assert tracker.total_errors == 0
 
 
-def test_process_one_game_unlock_clears_stale_no_ach_marks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Игра оказалась с достижениями → устаревшая пометка «нет достижений» должна
-    # уйти из without.txt (иначе --retry-without гоняет её впустую).
-    tracker = ErrorTracker(max_consecutive=100)
-    result = UnlockResult(game_id=570, skipped=False, total=5, newly_unlocked=5)
-    _ret, calls = _run_one(monkeypatch, result, tracker)
-    assert calls["unmark_no_ach"] == [570]
+def test_partial_result_remains_retryable(monkeypatch):
+    tracker = ErrorTracker(max_consecutive=1)
+    result = UnlockResult(
+        game_id=570, skipped=False, total=5, newly_unlocked=4, rejected=["last"]
+    )
+    failed, calls = _run_one(monkeypatch, result, tracker)
+    assert failed and calls["error"] == [570] and not calls["done"]
+    assert tracker.total_errors == 1
 
 
 def test_process_one_game_no_achievements_not_error(
@@ -315,7 +305,6 @@ def test_process_one_game_no_achievements_not_error(
     assert calls["error"] == []
     assert tracker.total_errors == 0
     # SAM «нет достижений» не трогает without-пометку (она как раз и ставится).
-    assert calls["unmark_no_ach"] == []
 
 
 # ── персист переживает SAMTooManyErrors из record_error (F1, аудит 2026-08-10) ─
@@ -502,7 +491,6 @@ def _recovery_env(monkeypatch: pytest.MonkeyPatch, sessions: list) -> dict:
     )
     monkeypatch.setattr(farm, "mark_done", calls["done"].append)
     monkeypatch.setattr(farm, "mark_error_id", calls["error"].append)
-    monkeypatch.setattr(farm, "unmark_no_achievements", lambda g: None)
     monkeypatch.setattr(farm, "close_game", lambda app: None)
     return calls
 
@@ -640,3 +628,15 @@ def test_resume_filter_skips_not_owned(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(farm, "load_no_achievements_ids", lambda: {3})
     monkeypatch.setattr(farm, "load_not_owned_ids", lambda: {4})
     assert farm._apply_resume_filter([1, 2, 3, 4, 5]) == [5]
+
+
+def test_retry_keeps_overlapping_errors_and_new_games(monkeypatch):
+    monkeypatch.setattr(farm, "load_done_ids", lambda: {1, 2})
+    monkeypatch.setattr(farm, "load_error_ids", lambda: {2, 3})
+    monkeypatch.setattr(farm, "load_no_achievements_ids", lambda: {3})
+    monkeypatch.setattr(farm, "load_not_owned_ids", set)
+    ids = [1, 2, 3, 4]
+    assert farm._apply_resume_filter(ids) == [4]
+    assert farm._apply_resume_filter(ids, retry_errors=True) == [2, 3, 4]
+    args = farm._build_parser().parse_args(["--retry-errors", "--retry-done"])
+    assert farm._select_retry_subset(ids, args) == [1, 2, 3]

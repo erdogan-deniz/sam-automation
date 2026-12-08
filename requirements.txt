@@ -5,7 +5,7 @@ pywinauto>=0.6.8        # Windows UI Automation (SAM window control)
 PyYAML>=6.0             # config.yml parsing
 
 # ── Steam Protocol ───────────────────────────────────────────────────────────
-steam>=1.4.4            # Steam CM protocol (login, app-list fetch)
+steam==1.4.4            # Steam CM protocol (login, app-list fetch)
 vdf>=3.3                # Binary VDF (local achievement schema, SAM skip)
 gevent>=23.9.1          # Async I/O backend required by steam library
 gevent-eventemitter~=2.1  # Required by steam[client]: SteamClient.count_listeners()
@@ -14,8 +14,9 @@ gevent-eventemitter~=2.1  # Required by steam[client]: SteamClient.count_listene
 psutil>=5.9             # Process enumeration (check if Steam is running)
 
 # ── Security ─────────────────────────────────────────────────────────────────
+pywin32>=311           # Windows DPAPI and version metadata
 keyring>=23.0           # Windows Credential Manager (store Steam password)
-protobuf>=3.19,<4      # Protocol Buffers (used by steam library)
+protobuf>=6.33.6,<7      # Protocol Buffers (used by steam library)
 pycryptodomex>=3.18     # RSA encryption for Steam IAuthenticationService login (Cryptodome namespace)
 
 # ── Browser Automation ────────────────────────────────────────
@@ -28,3 +29,12 @@ pytest>=8.0             # Unit test runner
 ruff==0.15.16           # Linter + formatter (KEEP in sync with .pre-commit-config rev)
 pre-commit>=4.0         # Git pre-commit hooks (ruff lint + format, mypy, basic checks)
 mypy>=1.11              # Static type checker (scoped to app/, see pyproject.toml)
+
+# Security floors for indirect dependencies (also apply on in-place installs)
+certifi>=2026.10.18
+idna>=3.15
+requests>=2.33
+urllib3>=2.8
+Pygments>=2.20
+virtualenv>=21.14.10
+filelock>=4.3

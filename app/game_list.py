@@ -37,7 +37,7 @@ def load_game_ids(cfg: Config) -> list[int]:
     seen = set()
     unique: list[int] = []
     for gid in ids:
-        if gid not in seen:
+        if gid > 0 and gid not in seen:
             seen.add(gid)
             unique.append(gid)
 

@@ -18,7 +18,6 @@ import time
 from typing import Any
 
 from app.cache import (
-    clear_error_ids,
     clear_progress,
     load_done_ids,
     load_error_ids,
@@ -29,7 +28,6 @@ from app.cache import (
     mark_error_id,
     mark_no_achievements,
     mark_not_owned,
-    unmark_no_achievements,
 )
 from app.cli import casefold_options
 from app.config import load_config
@@ -119,6 +117,7 @@ def _process_one_game(
             game_id,
             load_timeout=cfg.load_timeout,
             post_commit_delay=cfg.post_commit_delay,
+            steam_path=getattr(cfg, "steam_path", ""),
         )
         results.append(result)
 
@@ -136,15 +135,20 @@ def _process_one_game(
             tracker.record_error(game_id, SAMError(result.skip_reason))
             return True
 
+        if result.rejected:
+            mark_error_id(game_id)
+            tracker.record_partial()
+            log.warning(
+                "%d: SAM отклонил достижений: %d. Игра оставлена для повтора.",
+                game_id,
+                len(result.rejected),
+            )
+            return True
         tracker.record_success()
         if result.skipped:  # skip_reason == "no achievements"
             mark_no_achievements(game_id)
         else:
             mark_done(game_id)
-            # Игра оказалась с достижениями — снимаем устаревшую пометку «нет
-            # достижений» из without.txt, чтобы --retry-without не гонял её
-            # впустую. No-op, если пометки не было (обычный прогон новой игры).
-            unmark_no_achievements(game_id)
         return False
 
     except (SAMTooManyErrors, SAMPickerBroken):
@@ -235,7 +239,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--retry-errors",
         action="store_true",
-        help="Очистить error.txt — повторить игры, завершившиеся ошибкой",
+        help="Повторить игры из error.txt, сохранив ошибки до нового результата",
     )
     parser.add_argument(
         "--reset",
@@ -261,22 +265,21 @@ def _prepare_progress(args: argparse.Namespace) -> None:
     if args.reset:
         clear_progress()
         log.info("Сброшен весь прогресс (--reset)")
-    elif args.retry_errors:
-        clear_error_ids()
-        log.info(
-            "Очищен список ошибок — игры из error будут повторены "
-            "(--retry-errors)"
-        )
 
 
-def _apply_resume_filter(game_ids: list[int]) -> list[int]:
+def _apply_resume_filter(
+    game_ids: list[int], *, retry_errors: bool = False
+) -> list[int]:
     """Исключает уже обработанные игры (done, error, without, not_owned)."""
+    errors = load_error_ids()
     skip = (
         load_done_ids()
-        | load_error_ids()
+        | errors
         | load_no_achievements_ids()
         | load_not_owned_ids()
     )
+    if retry_errors:
+        skip -= errors
     if not skip:
         return game_ids
     before = len(game_ids)
@@ -304,6 +307,9 @@ def _select_retry_subset(
     """
     target: set[int] = set()
     parts: list[str] = []
+    if args.retry_errors:
+        target |= load_error_ids()
+        parts.append("error")
     if args.retry_without:
         target |= load_no_achievements_ids()
         parts.append("without")
@@ -321,7 +327,7 @@ def _select_retry_subset(
 
 def _log_summary(results: list[UnlockResult], errors: int) -> None:
     """Выводит итоговую статистику в лог."""
-    ok = [r for r in results if not r.skipped]
+    ok = [r for r in results if not r.skipped and not r.rejected]
     skipped = [r for r in results if r.skipped]
     log.info(
         "Разблокировано: %d | Пропущено: %d | Ошибок: %d",
@@ -330,7 +336,14 @@ def _log_summary(results: list[UnlockResult], errors: int) -> None:
         errors,
     )
     for r in results:
-        if not r.skipped:
+        if r.rejected:
+            log.warning(
+                "  %d: STATUS: PARTIAL (+%d, отклонено %d)",
+                r.game_id,
+                r.newly_unlocked,
+                len(r.rejected),
+            )
+        elif not r.skipped:
             log.info("  %d: STATUS: UNLOCK (+%d)", r.game_id, r.newly_unlocked)
         elif r.skip_reason == "no achievements":
             log.info("  %d: STATUS: NO ACHIEVEMENTS", r.game_id)
@@ -462,7 +475,9 @@ def main() -> None:
                 "--retry-without/--retry-done игнорируются: --reset и так "
                 "гонит всю библиотеку заново"
             )
-        game_ids = _apply_resume_filter(game_ids)
+        game_ids = _apply_resume_filter(
+            game_ids, retry_errors=args.retry_errors
+        )
 
     if not game_ids:
         done = len(load_done_ids())
@@ -532,7 +547,7 @@ def main() -> None:
     log.info("ИТОГИ")
     _log_summary(results, tracker.total_errors)
 
-    unlocked = sum(1 for r in results if not r.skipped)
+    unlocked = sum(1 for r in results if not r.skipped and not r.rejected)
     _report_result(status, unlocked, tracker.total_errors, total, cfg)
 
 

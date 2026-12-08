@@ -237,3 +237,7 @@ def test_extract_wellformed_does_not_warn_malformed(
 def test_extract_handles_crlf_and_bom() -> None:
     vdf = "\ufeff" + _make_vdf(570).replace("\n", "\r\n")
     assert _extract_app_ids_from_vdf(vdf) == [570]
+
+
+def test_vdf_skips_zero():
+    assert _extract_app_ids_from_vdf(_make_vdf(0, 10)) == [10]

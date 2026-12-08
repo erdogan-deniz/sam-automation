@@ -6,6 +6,7 @@
   items      — разбор инвентаря 753/6 в предметы
   badges     — максимумы значков из GetBadges
   market     — orderbook, sellitem, ajaxgrindintogoo
+  reconcile  — сверка журнала с активными лотами и продажами Steam
   state      — data/games/ids/inventory_sale/
   run        — оркестровка, точка входа для CLI
 """

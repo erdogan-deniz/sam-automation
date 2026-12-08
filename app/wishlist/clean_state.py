@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from app.cache import GAMES_DIR
 from app.id_file import (
-    _append_id,
+    _append_locked,
     _atomic_write_text,
+    _locked,
     load_ids_file,
     read_ids_ordered,
 )
@@ -21,15 +22,34 @@ CANDIDATES_FILE = _CLEAN_DIR / "candidates.txt"
 REMOVED_FILE = _CLEAN_DIR / "removed.txt"
 
 
-def load_candidates() -> list[int]:
+def load_candidates(*, steam_id: str | None = None) -> list[int]:
+    if steam_id is not None:
+        lines = CANDIDATES_FILE.read_text(encoding="utf8").splitlines()
+        if not lines or lines[0] != f"# steam_id={steam_id}":
+            raise ValueError(
+                "Список не привязан к этому аккаунту. Сначала запустите clean_wishlist без --saved и --remove."
+            )
+        if lines[1:2] == ["# pending"]:
+            return [int(line) for line in lines[2:] if line.strip()]
+        # Прежний формат содержал уже обработанные позиции.
+        removed = load_removed_ids()
+        return [
+            int(line)
+            for line in lines[1:]
+            if line.strip() and int(line) not in removed
+        ]
     return read_ids_ordered(CANDIDATES_FILE)
 
 
-def save_candidates(appids: list[int]) -> None:
+def save_candidates(appids: list[int], *, steam_id: str) -> None:
     """Атомарно перезаписывает candidates.txt (числовая сортировка, дедуп)."""
-    _atomic_write_text(
-        CANDIDATES_FILE, "\n".join(str(i) for i in sorted(set(appids))) + "\n"
-    )
+    with _locked(CANDIDATES_FILE.parent):
+        _atomic_write_text(
+            CANDIDATES_FILE,
+            f"# steam_id={steam_id}\n# pending\n"
+            + "\n".join(str(i) for i in sorted(set(appids)))
+            + "\n",
+        )
 
 
 def load_removed_ids() -> set[int]:
@@ -37,4 +57,10 @@ def load_removed_ids() -> set[int]:
 
 
 def mark_removed(appid: int) -> None:
-    _append_id(REMOVED_FILE, appid)
+    with _locked(CANDIDATES_FILE.parent):
+        _append_locked(REMOVED_FILE, appid)
+        if CANDIDATES_FILE.exists():
+            lines = CANDIDATES_FILE.read_text(encoding="utf8").splitlines()
+            if lines[1:2] == ["# pending"] and str(appid) in lines:
+                lines.remove(str(appid))
+                _atomic_write_text(CANDIDATES_FILE, "\n".join(lines) + "\n")

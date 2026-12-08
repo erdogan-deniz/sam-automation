@@ -123,7 +123,7 @@ def _stub_main_deps_through_launch(monkeypatch, cfg, calls) -> None:  # type: ig
     monkeypatch.setattr(farm, "check_steam_running", lambda: True)
     monkeypatch.setattr(farm, "ensure_sam", lambda path: path)
     monkeypatch.setattr(farm, "load_game_ids", lambda cfg: [730])
-    monkeypatch.setattr(farm, "_apply_resume_filter", lambda ids: ids)
+    monkeypatch.setattr(farm, "_apply_resume_filter", lambda ids, **kw: ids)
     monkeypatch.setattr(
         farm, "prevent_idle_sleep", lambda: calls.append("execstate")
     )

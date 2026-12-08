@@ -265,3 +265,12 @@ def _window_title(hwnd: int) -> str:
     buf = ctypes.create_unicode_buffer(256)
     _user32.GetWindowTextW(hwnd, buf, 256)
     return buf.value
+
+
+def belongs_to(pid: int, parents: set[int]) -> bool:
+    import psutil
+
+    try:
+        return psutil.Process(pid).ppid() in parents
+    except psutil.Error:
+        return False

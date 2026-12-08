@@ -10,6 +10,9 @@ import pytest
 import app.wishlist.orchestrate as orch
 import app.wishlist.state as state_mod
 
+TEST_TOKEN = "header.eyJzdWIiOiI3NjU2MTE5Nzk2MDI2NTc3MSJ9.sig"
+TEST_COOKIE = "76561197960265771||" + TEST_TOKEN
+
 
 def _patch_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
@@ -31,7 +34,7 @@ def test_discover_subtracts_added_and_refused(monkeypatch, tmp_path) -> None:
     state_mod.mark_added(3)
     state_mod.mark_refused(4)
 
-    result = orch.discover(api_key="key", steam_id="76561198190468628")
+    result = orch.discover(api_key="key", steam_id="76561197960265771")
 
     assert result == [1, 2, 5]
     assert state_mod.load_candidates() == [1, 2, 5]
@@ -51,8 +54,8 @@ def test_discover_passes_api_key_and_steam_id_through(
     monkeypatch.setattr(
         orch.discovery, "discover_candidates", fake_discover_candidates
     )
-    orch.discover(api_key="mykey", steam_id="76561198190468628")
-    assert captured == {"api_key": "mykey", "steam_id": "76561198190468628"}
+    orch.discover(api_key="mykey", steam_id="76561197960265771")
+    assert captured == {"api_key": "mykey", "steam_id": "76561197960265771"}
 
 
 def test_discover_failure_propagates_without_overwriting_candidates(
@@ -71,7 +74,7 @@ def test_discover_failure_propagates_without_overwriting_candidates(
     monkeypatch.setattr(orch.discovery, "discover_candidates", _boom)
 
     with pytest.raises(RuntimeError, match="Steam API вернул 500"):
-        orch.discover(api_key="key", steam_id="76561198190468628")
+        orch.discover(api_key="key", steam_id="76561197960265771")
 
     assert state_mod.load_candidates() == [100, 200, 300]
 
@@ -103,7 +106,9 @@ def test_add_types_takes_own_candidates(monkeypatch, tmp_path) -> None:
     state_mod.save_candidates([1, 2])
     state_mod.save_candidates([9], {"hardware"})
     monkeypatch.setattr(
-        orch, "get_web_cookies", lambda *a, **k: {"steamLoginSecure": "x||tok"}
+        orch,
+        "get_web_cookies",
+        lambda *a, **k: {"steamLoginSecure": TEST_COOKIE},
     )
     seen = {}
 
@@ -113,7 +118,7 @@ def test_add_types_takes_own_candidates(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
 
-    orch.add(types=frozenset({"hardware"}))
+    orch.add(steam_id="76561197960265771", types=frozenset({"hardware"}))
 
     assert seen["pending"] == [9]
 
@@ -132,16 +137,20 @@ def test_add_skips_already_processed_ids(monkeypatch, tmp_path) -> None:
 
     def fake_add_pending(access_token, appids, **_k):
         captured["appids"] = appids
+        for appid in appids:
+            _k["persist"](appid, "added")
         return orch.wishlist_api.AddResult(added=list(appids))
 
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
     monkeypatch.setattr(
         orch,
         "get_web_cookies",
-        lambda *_a, **_k: {"steamLoginSecure": "76561198190468628||jwt.tok"},
+        lambda *_a, **_k: {"steamLoginSecure": TEST_COOKIE},
     )
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     assert captured["appids"] == [4]
     assert result.added == [4]
@@ -171,11 +180,13 @@ def test_add_wires_working_persist_callback_to_add_pending(
     monkeypatch.setattr(
         orch,
         "get_web_cookies",
-        lambda *_a, **_k: {"steamLoginSecure": "id||tok"},
+        lambda *_a, **_k: {"steamLoginSecure": TEST_COOKIE},
     )
 
     with pytest.raises(SystemExit):
-        orch.add()
+        orch.add(
+            steam_id="76561197960265771",
+        )
 
     # appid=1 пережил "килл" — persist успел записать его ДО исключения.
     assert state_mod.load_added_ids() == {1}
@@ -188,16 +199,18 @@ def test_add_respects_limit(monkeypatch, tmp_path) -> None:
 
     def fake_add_pending(access_token, appids, **_k):
         captured["appids"] = appids
+        for appid in appids:
+            _k["persist"](appid, "added")
         return orch.wishlist_api.AddResult(added=list(appids))
 
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
     monkeypatch.setattr(
         orch,
         "get_web_cookies",
-        lambda *_a, **_k: {"steamLoginSecure": "id||jwt"},
+        lambda *_a, **_k: {"steamLoginSecure": TEST_COOKIE},
     )
 
-    orch.add(limit=2)
+    orch.add(steam_id="76561197960265771", limit=2)
 
     assert captured["appids"] == [1, 2]
 
@@ -216,7 +229,9 @@ def test_add_no_pending_returns_empty_without_cookie_fetch(
 
     monkeypatch.setattr(orch, "get_web_cookies", _boom)
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     assert result == orch.wishlist_api.AddResult()
 
@@ -228,7 +243,9 @@ def test_add_no_session_returns_auth_fail_without_marking_error(
     state_mod.save_candidates([1, 2])
     monkeypatch.setattr(orch, "get_web_cookies", lambda *_a, **_k: None)
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     assert result.auth_fail is True
     assert (
@@ -251,14 +268,14 @@ def test_add_passes_access_token_extracted_from_cookie(
     monkeypatch.setattr(
         orch,
         "get_web_cookies",
-        lambda *_a, **_k: {
-            "steamLoginSecure": "76561198190468628||the.jwt.token"
-        },
+        lambda *_a, **_k: {"steamLoginSecure": TEST_COOKIE},
     )
 
-    orch.add()
+    orch.add(
+        steam_id="76561197960265771",
+    )
 
-    assert captured["access_token"] == "the.jwt.token"
+    assert captured["access_token"] == TEST_TOKEN
 
 
 def test_add_auth_fail_retries_once_with_fresh_cookie(
@@ -270,7 +287,7 @@ def test_add_auth_fail_retries_once_with_fresh_cookie(
 
     def fake_get_web_cookies(*_a, **_k):
         cookies_calls["n"] += 1
-        return {"steamLoginSecure": f"id||tok{cookies_calls['n']}"}
+        return {"steamLoginSecure": TEST_COOKIE}
 
     monkeypatch.setattr(orch, "get_web_cookies", fake_get_web_cookies)
 
@@ -284,7 +301,9 @@ def test_add_auth_fail_retries_once_with_fresh_cookie(
 
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     assert cookies_calls["n"] == 2  # первичный + одна попытка обновления
     assert result.added == [1, 2]
@@ -301,7 +320,7 @@ def test_add_auth_fail_retry_also_fails_leaves_pending_unmarked(
     def fake_get_web_cookies(*_a, **_k):
         cookies_calls["n"] += 1
         if cookies_calls["n"] == 1:
-            return {"steamLoginSecure": "id||tok1"}
+            return {"steamLoginSecure": TEST_COOKIE}
         return None  # обновление тоже не удалось
 
     monkeypatch.setattr(orch, "get_web_cookies", fake_get_web_cookies)
@@ -311,7 +330,9 @@ def test_add_auth_fail_retry_also_fails_leaves_pending_unmarked(
         lambda *_a, **_k: orch.wishlist_api.AddResult(auth_fail=True),
     )
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     assert result.auth_fail is True
     assert state_mod.load_added_ids() == set()
@@ -331,7 +352,7 @@ def test_add_auth_fail_retry_merges_partial_results(
     state_mod.save_candidates([1, 2, 3])
 
     def fake_get_web_cookies(*_a, **_k):
-        return {"steamLoginSecure": "id||freshtoken"}
+        return {"steamLoginSecure": TEST_COOKIE}
 
     add_calls = {"n": 0}
 
@@ -355,7 +376,9 @@ def test_add_auth_fail_retry_merges_partial_results(
     monkeypatch.setattr(orch, "get_web_cookies", fake_get_web_cookies)
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     # Финальный result должен содержать все три: [1, 2, 3]
     assert sorted(result.added) == [1, 2, 3]
@@ -373,7 +396,7 @@ def test_add_auth_fail_retry_merges_hit_wall_with_or_logic(
     state_mod.save_candidates([1, 2, 3])
 
     def fake_get_web_cookies(*_a, **_k):
-        return {"steamLoginSecure": "id||freshtoken"}
+        return {"steamLoginSecure": TEST_COOKIE}
 
     add_calls = {"n": 0}
 
@@ -396,7 +419,9 @@ def test_add_auth_fail_retry_merges_hit_wall_with_or_logic(
     monkeypatch.setattr(orch, "get_web_cookies", fake_get_web_cookies)
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     # hit_wall должно остаться True (OR логика: True | False = True)
     assert result.hit_wall is True
@@ -418,7 +443,7 @@ def test_add_auth_fail_retry_excludes_error_appids(
     state_mod.save_candidates([1, 2, 3])
 
     def fake_get_web_cookies(*_a, **_k):
-        return {"steamLoginSecure": "id||freshtoken"}
+        return {"steamLoginSecure": TEST_COOKIE}
 
     add_calls = {"n": 0}
 
@@ -449,7 +474,9 @@ def test_add_auth_fail_retry_excludes_error_appids(
     monkeypatch.setattr(orch, "get_web_cookies", fake_get_web_cookies)
     monkeypatch.setattr(orch.wishlist_api, "add_pending", fake_add_pending)
 
-    result = orch.add()
+    result = orch.add(
+        steam_id="76561197960265771",
+    )
 
     # Финально: [1, 3] в added, [2] в error, пересечение пустое
     assert sorted(result.added) == [1, 3]
@@ -771,3 +798,26 @@ def test_run_dry_run_discover_exception_reports_error(
     )
 
     assert captured["status"] == "error"
+
+
+def test_retry_removes_only_resolved_errors(monkeypatch, tmp_path):
+    _patch_state(monkeypatch, tmp_path)
+    state_mod.mark_error(1)
+    state_mod.mark_error(2)
+    monkeypatch.setattr(
+        orch,
+        "get_web_cookies",
+        lambda *a, **kw: {"steamLoginSecure": TEST_COOKIE},
+    )
+    monkeypatch.setattr(
+        orch.wishlist_api, "add_to_wishlist", lambda *_: "added"
+    )
+    result = orch.add(
+        steam_id="76561197960265771",
+        candidates=[1, 2],
+        limit=1,
+        interval=0,
+        retry_errors=True,
+    )
+    assert result.added == [1]
+    assert state_mod.load_error_ids() == {2}

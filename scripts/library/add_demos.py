@@ -26,15 +26,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import argparse
 import logging
-import os
 
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
-
-from app.cli import casefold_options
+from app.cli import casefold_options, nonnegative_int
 from app.config import load_config
 from app.demos import run
 from app.demos import state as demos_state
 from app.logging_setup import setup_logging
+from app.run_lock import library_lock
 from app.steam import resolve_steam_id
 from app.validator import validate
 
@@ -69,16 +67,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--limit",
-        type=int,
+        type=nonnegative_int,
         default=None,
         help="Потолок числа добавлений за прогон",
     )
     return parser
 
 
-def main() -> None:
+def main() -> int:
     args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
 
+    with library_lock("licenses"):
+        return _run(args)
+
+
+def _run(args: argparse.Namespace) -> int:
     setup_logging(name="add_demos", category="library/add_demos")
     cfg = load_config()
 
@@ -108,7 +111,7 @@ def main() -> None:
             demos_state.clear_error_ids()
             log.info("Очищен error.txt (--retry-errors)")
 
-    run(
+    return run(
         do_add=args.add,
         list_only=args.list,
         limit=args.limit,
@@ -117,4 +120,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -147,7 +147,7 @@ def _fetch_targets(cfg: Any, steam_id: str) -> tuple[list[dict], bool]:
         (games, blind) — blind=True, если owned-games API вернул пусто: тогда
         проверить нельзя НИЧЕГО, и вызывающий не персистит done (RA-A).
     """
-    all_ids = read_ids_ordered(ALL_IDS_FILE)
+    all_ids = [gid for gid in read_ids_ordered(ALL_IDS_FILE) if gid > 0]
     played = {
         g["appid"]: g.get("playtime_forever", 0)
         for g in fetch_owned_games(cfg.steam_api_key, steam_id)
@@ -384,12 +384,6 @@ def main() -> None:
         sys.exit(1)
     log.info("Steam запущен")
 
-    try:
-        cfg.sam_game_exe_path = ensure_sam(cfg.sam_game_exe_path)
-    except RuntimeError as e:
-        log.error(str(e))
-        sys.exit(1)
-
     log.info("Steam ID: %s", cfg.steam_id)
 
     if args.list and (args.reset or args.retry_skips):
@@ -406,6 +400,12 @@ def main() -> None:
             log.error(str(e))
             sys.exit(1)
         atexit.register(release_run_lock)
+        try:
+            cfg.sam_game_exe_path = ensure_sam(cfg.sam_game_exe_path)
+        except RuntimeError as e:
+            log.error(str(e))
+            sys.exit(1)
+
         _prepare_progress(args)
 
     log.info("Собираю игры для набивки из all.txt (вся библиотека)...")

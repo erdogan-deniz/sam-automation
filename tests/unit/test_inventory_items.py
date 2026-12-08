@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
+from app.exceptions import SAMError
 from app.inventory import items
 
 
@@ -170,10 +173,120 @@ def test_fetch_inventory_follows_pagination() -> None:
 
     def get_json(url: str) -> dict[str, Any]:
         urls.append(url)
-        return pages[len(urls) - 1]
+        return {
+            "success": 1,
+            "total_inventory_count": 2,
+            **pages[len(urls) - 1],
+        }
 
     got = items.fetch_inventory("7656", get_json)
     assert [i.assetid for i in got] == ["1", "2"]
     assert "start_assetid" not in urls[0]
     assert "start_assetid=1" in urls[1]
     assert "/inventory/7656/753/6" in urls[0]
+
+
+def test_incomplete_items_cannot_be_sold_or_ground():
+    from app.inventory.plan import skip_reason
+
+    d = _desc("1", name="unknown")
+    body = {"assets": [_asset("111", "1")], "descriptions": [d]}
+    for tags in (
+        [],
+        [{"category": "item_class", "internal_name": "item_class_99"}],
+        d["tags"] + d["tags"],
+    ):
+        d["tags"] = tags
+        [it] = items.parse_inventory(body)
+        assert skip_reason(it, {}) is not None
+    del d["marketable"]
+    assert not items.parse_inventory(body)
+    d["marketable"] = "0"
+    assert not items.parse_inventory(body)
+
+
+def test_empty_and_unclassified_inventory():
+    assert (
+        items.fetch_inventory(
+            "1", lambda _: {"success": 1, "total_inventory_count": 0}
+        )
+        == []
+    )
+    assert (
+        items.fetch_inventory(
+            "1",
+            lambda _: {
+                "success": 1,
+                "total_inventory_count": 1,
+                "assets": [_asset("1", "404")],
+            },
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"success": 0},
+        {"total_inventory_count": None},
+        {"total_inventory_count": 2},
+        {"more_items": 1},
+        {"more_items": "0"},
+        {"more_items": 1, "last_assetid": "1&other=2"},
+        {
+            "assets": [_asset("1", "1"), _asset("1", "1")],
+            "total_inventory_count": 2,
+        },
+    ],
+)
+def test_bad_inventory_never_returns_partial_results(patch):
+    page = {
+        "success": 1,
+        "total_inventory_count": 1,
+        "assets": [_asset("1", "1")],
+        "descriptions": [_desc("1", name="a")],
+        **patch,
+    }
+    with pytest.raises(SAMError):
+        items.fetch_inventory("1", lambda _: page)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"total_inventory_count": 3},
+        {"more_items": True, "last_assetid": "1"},
+        {"assets": [_asset("1", "1")]},
+    ],
+)
+def test_inconsistent_next_page_is_rejected(second):
+    base = {"success": 1, "total_inventory_count": 2}
+    pages = iter(
+        [
+            {
+                **base,
+                "assets": [_asset("1", "1")],
+                "more_items": True,
+                "last_assetid": "1",
+            },
+            {**base, "assets": [_asset("2", "1")], **second},
+        ]
+    )
+    with pytest.raises(SAMError):
+        items.fetch_inventory("1", lambda _: next(pages))
+
+
+def test_inventory_page_limit_is_an_error(monkeypatch):
+    monkeypatch.setattr(items, "_MAX_PAGES", 1)
+    with pytest.raises(SAMError, match="предел"):
+        items.fetch_inventory(
+            "1",
+            lambda _: {
+                "success": 1,
+                "total_inventory_count": 2,
+                "assets": [_asset("1", "1")],
+                "more_items": True,
+                "last_assetid": "1",
+            },
+        )

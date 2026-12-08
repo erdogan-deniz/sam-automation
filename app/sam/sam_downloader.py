@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import http.client
-import io
 import json
 import logging
-import shutil
-import tempfile
+import re
 import urllib.request
-import zipfile
 from pathlib import Path
+
+from . import install
 
 log = logging.getLogger("sam_automation")
 
@@ -39,6 +38,7 @@ def check_for_update(exe_path: str) -> str | None:
         Новый путь к SAM.Game.exe если обновление установлено, иначе None.
     """
     exe_dir = Path(exe_path).parent
+    install.recover(exe_dir)
     release = _fetch_latest_release()
     latest = release["tag_name"]
 
@@ -47,7 +47,7 @@ def check_for_update(exe_path: str) -> str | None:
     # бинарника имеют формат 'x.y.z' и с тегом никогда не совпадут — сравнение с
     # ними давало «обновление доступно» КАЖДЫЙ запуск (вечный промпт 'Обновить?').
     installed_tag = _read_installed_tag(exe_dir)
-    if installed_tag == latest:
+    if installed_tag == latest and install.intact(exe_dir):
         log.debug("SAM %s — последняя версия", latest)
         return None
 
@@ -75,11 +75,6 @@ def check_for_update(exe_path: str) -> str | None:
         return None
 
     return download_sam(str(exe_dir), release=release)
-
-
-def _save_version(sam_dir: Path, tag_name: str) -> None:
-    """Сохраняет tag_name установленной версии SAM в <sam_dir>/.sam_version."""
-    (sam_dir / ".sam_version").write_text(tag_name, encoding="utf-8")
 
 
 def _read_installed_tag(sam_dir: Path) -> str | None:
@@ -138,69 +133,30 @@ def download_sam(target_dir: str, release: dict | None = None) -> str:
     if release is None:
         release = _fetch_latest_release()
 
-    zip_url = None
-    for asset in release.get("assets", []):
-        if asset["name"].lower().endswith(".zip"):
-            zip_url = asset["browser_download_url"]
-            break
-
-    if not zip_url:
-        raise RuntimeError(
-            f"Не найден ZIP в релизе {release.get('tag_name', '?')}. "
-            f"Скачай SAM вручную: https://github.com/{SAM_REPO}/releases"
-        )
-
-    log.info("Скачиваю %s ...", zip_url)
-    req = urllib.request.Request(zip_url)
-    req.add_header("User-Agent", "SAM-Automation")
+    tag = release.get("tag_name", "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", tag):
+        raise RuntimeError("Некорректный тег SAM")
+    name = f"SteamAchievementManager-{tag}.zip"
+    assets = [a for a in release.get("assets", []) if a.get("name") == name]
+    if len(assets) != 1:
+        raise RuntimeError(f"Ожидался один архив {name}")
+    asset = assets[0]
+    digest = asset.get("digest") or ""
+    url = f"https://github.com/{SAM_REPO}/releases/download/{tag}/{name}"
+    if asset.get("browser_download_url") != url or not re.fullmatch(
+        r"sha256:[0-9a-f]{64}", digest
+    ):
+        raise RuntimeError("Нет проверяемой ссылки или SHA-256 релиза SAM")
+    req = urllib.request.Request(url, headers={"User-Agent": "SAM-Automation"})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
-            data = resp.read()
-    except (OSError, http.client.HTTPException) as e:
-        raise RuntimeError(
-            f"Не удалось скачать SAM zip: {e}. "
-            f"Скачай вручную: https://github.com/{SAM_REPO}/releases"
-        ) from e
-
-    log.info("Распаковываю в %s ...", target)
-    exe_path: str | None = None
-
-    with tempfile.TemporaryDirectory() as tmp_str:
-        tmp = Path(tmp_str)
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            zf.extractall(tmp)
-
-        locked: list[str] = []
-        for src in tmp.rglob("*"):
-            if not src.is_file():
-                continue
-            rel = src.relative_to(tmp)
-            dst = target / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                shutil.move(str(src), str(dst))
-            except PermissionError:
-                locked.append(str(rel))
-                log.warning("Файл залочен, пропускаю: %s", rel)
-            if dst.name.lower() == "sam.game.exe":
-                exe_path = str(dst)
-
-        if locked:
-            log.warning(
-                "Обновление частичное — %d файл(ов) не заменено (залочены):\n  %s",
-                len(locked),
-                "\n  ".join(locked),
-            )
-
-    if exe_path:
-        log.info("SAM скачан: %s", exe_path)
-        _save_version(target, release["tag_name"])
-        return exe_path
-
-    raise RuntimeError(
-        f"SAM.Game.exe не найден после распаковки в {target}. "
-        f"Скачай SAM вручную: https://github.com/{SAM_REPO}/releases"
-    )
+            data = resp.read(install.MAX_BYTES + 1)
+        files = install.unpack(data, digest)
+        install.install(target, files, tag)
+    except Exception as exc:
+        raise RuntimeError(f"Не удалось установить SAM {tag}: {exc}") from exc
+    log.info("Установлен SAM %s", tag)
+    return str(target / "SAM.Game.exe")
 
 
 def ensure_sam(exe_path: str) -> str:
@@ -210,6 +166,8 @@ def ensure_sam(exe_path: str) -> str:
     Returns:
         Актуальный путь к SAM.Game.exe
     """
+    target = Path(exe_path).parent
+    install.recover(target)
     # is_file, не exists: папка (и пустой путь — это ".") не SAM.Game.exe.
     if not Path(exe_path).is_file():
         sam_dir = Path(exe_path).parent
@@ -222,12 +180,20 @@ def ensure_sam(exe_path: str) -> str:
         updated_path = check_for_update(exe_path)
         if updated_path:
             return updated_path
-    except Exception as e:  # broad catch: network, API, or unexpected errors are all non-fatal here
-        # Trade-off: a programming error in check_for_update (e.g. KeyError on API response)
-        # is also caught and logged as a warning instead of crashing. This is acceptable
-        # because the update check is a best-effort operation — the script must continue.
-        log.warning("Не удалось проверить обновления SAM: %s", e)
+    except Exception as exc:
+        log.warning("Обновление SAM не выполнено: %s", exc)
 
+    # Даже при недоступности GitHub запрещаем запуск неполного комплекта.
+    try:
+        valid = install.intact(target)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Не удалось проверить установленный SAM: {exc}"
+        ) from exc
+    if not valid:
+        raise RuntimeError(
+            "Комплект SAM повреждён или неполон. Повторите обновление."
+        )
     return exe_path
 
 

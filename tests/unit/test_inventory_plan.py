@@ -8,7 +8,7 @@ import pytest
 
 from app.inventory import badges, fees, items, plan
 
-M = fees.min_fee(5)
+M = 84  # Исторические примеры октября с прежним минимумом
 SACK_BID = 5508  # живая лучшая заявка на мешок самоцветов 19.10.2026
 SACK_NET = 4790  # на руки за мешок по этой заявке (комиссия с минимумом 84)
 
@@ -352,3 +352,26 @@ def test_skip_reason_for_non_marketable_booster_and_unfinished_card() -> None:
     assert plan.skip_reason(_item(item_class="item_class_5"), {}) is not None
     assert plan.skip_reason(_card(), {(440, 0): 2}) is not None
     assert plan.skip_reason(_card(), {(440, 0): 5}) is None
+
+
+@pytest.mark.parametrize(
+    ("bid", "ask", "guard"),
+    [
+        (5000, 10000, True),
+        (5001, 10000, False),
+        (4999, 9998, False),
+        (49178, 116515, True),
+        (249, 17283, True),
+    ],
+)
+def test_price_guard_uses_net_values_before_sale_or_grind(bid, ask, guard):
+    quote = plan.Quote(fees.buyer_pays(bid, 83), fees.buyer_pays(ask, 83), 5)
+    for goo in (0, 50000):
+        d = _decide(_item(), quote=quote, goo_value=goo, m=83)
+        assert (d.action == "skip") == guard
+        if guard:
+            assert "ручная оценка" in d.reason
+
+
+def test_bid_without_reference_price_needs_review():
+    assert _decide(_item(), quote=plan.Quote(250, None, 5)).action == "skip"

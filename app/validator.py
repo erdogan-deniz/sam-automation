@@ -66,6 +66,14 @@ def _check_numeric_bounds(cfg: Config) -> list[str]:
     (шторм запусков SAM.Game.exe).
     """
     errors: list[str] = []
+    for field in ("load_timeout", "launch_delay", "post_commit_delay"):
+        val_seconds = getattr(cfg, field)
+        if (
+            not math.isfinite(val_seconds)
+            or val_seconds < 0
+            or (field == "load_timeout" and val_seconds == 0)
+        ):
+            errors.append(f"{field}: invalid duration ({val_seconds})")
     for field in ("max_concurrent_games", "playtime_concurrent_games"):
         val = getattr(cfg, field)
         if val < 1:

@@ -90,7 +90,7 @@ def _run(
     farm.kill_all_sam_games = lambda: events.append(("sweep", None))  # type: ignore[assignment]
 
     def fake_get_cookies(
-        username: str, interactive: bool = True
+        username: str, interactive: bool = True, refresh: bool = False
     ) -> dict | None:
         events.append(("refresh", interactive))
         return refresh_cookies

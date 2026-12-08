@@ -280,13 +280,17 @@ def _click_refresh(game_window) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _labels_for(game_id: int, api_name: str) -> tuple[set[str], set[str]]:
+def _labels_for(
+    game_id: int, api_name: str, steam_path: str = ""
+) -> tuple[set[str], set[str]]:
     """Названия и описания достижения (все языки) из локальной схемы Steam."""
     # Импорт здесь: пакет app.steam тянет gevent и Steam-клиент, а нужен он
     # только на редком отказе SAM.
     from ..steam.steam_registry import find_steam_path
 
-    return achievement_labels(find_steam_path(), game_id, api_name)
+    return achievement_labels(
+        steam_path or find_steam_path(), game_id, api_name
+    )
 
 
 def _list_rows(game_window) -> list:
@@ -382,6 +386,7 @@ def _next_skip(
     rejected: list[str],
     load_timeout: float,
     table: list[tuple[str, str]],
+    steam_path: str = "",
 ) -> tuple[int, str, list[tuple[str, str]]]:
     """Можно ли продолжить после отказа SAM: (номер строки, название, таблица).
 
@@ -391,7 +396,7 @@ def _next_skip(
     """
     if error.achievement_id in rejected or len(rejected) >= _MAX_REJECTED:
         raise error
-    names, descs = _labels_for(game_id, error.achievement_id)
+    names, descs = _labels_for(game_id, error.achievement_id, steam_path)
     if not names:
         raise error
     # SAM после отказа обновляет список: ждём, пока он загрузится заново
@@ -462,6 +467,7 @@ def process_game(
     game_id: int,
     load_timeout: float = 10.0,
     post_commit_delay: float = 0.0,
+    steam_path: str = "",
 ) -> UnlockResult:
     """Unlock All → Commit Changes → Enter.
 
@@ -585,7 +591,13 @@ def process_game(
             break
         except SAMAchievementRejected as e:
             index, name, table = _next_skip(
-                game_window, game_id, e, rejected, load_timeout, table
+                game_window,
+                game_id,
+                e,
+                rejected,
+                load_timeout,
+                table,
+                steam_path,
             )
             if not rejected:
                 # Список уже обновлён: отсюда считаем, сколько откроется

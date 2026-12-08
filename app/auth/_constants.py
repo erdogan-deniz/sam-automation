@@ -1,10 +1,6 @@
 """Константы пакета auth — пути хранения и имена сервисов Credential Manager."""
 
-import os
 from pathlib import Path
-
-# steam использует protobuf 3.x API; при наличии protobuf 4.x нужен python-режим
-os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 _CRED_DIR = Path.home() / "AppData" / "Roaming" / "steamctl"
 # Хранит только имя пользователя — пароль идёт в Credential Manager

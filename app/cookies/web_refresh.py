@@ -5,6 +5,8 @@ from __future__ import annotations
 import http.cookiejar
 import logging
 
+from app.auth.protected import load_secret
+
 from .storage import _REMEMBER_LOGIN_FILE, _save_manual_cookie
 
 log = logging.getLogger("sam_automation")
@@ -42,7 +44,7 @@ def _web_refresh() -> dict | None:
     """
     if not _REMEMBER_LOGIN_FILE.exists():
         return None
-    remember = _REMEMBER_LOGIN_FILE.read_text(encoding="utf-8").strip()
+    remember = load_secret(_REMEMBER_LOGIN_FILE).strip()
     if not remember:
         return None
 
