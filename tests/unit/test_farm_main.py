@@ -256,3 +256,66 @@ def test_main_resolve_failure_exits_cleanly(monkeypatch) -> None:  # type: ignor
 
     assert exc.value.code == 1
     assert "validate" not in order  # до validate не дошли
+
+
+def test_preview_only_errors_is_local_and_scoped(monkeypatch, capsys):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "farm",
+            "--preview",
+            "--only-errors",
+            "--only",
+            "20",
+            "--only",
+            "30",
+            "--only",
+            "99",
+        ],
+    )
+    monkeypatch.setattr(farm, "load_config", lambda: object())
+    monkeypatch.setattr(farm, "load_game_ids", lambda cfg: [10, 20, 30])
+    monkeypatch.setattr(farm, "load_error_ids", lambda: {10, 30, 99})
+    for name in [
+        "setup_logging",
+        "acquire_run_lock",
+        "validate",
+        "_prepare_progress",
+        "ensure_sam",
+        "launch_picker",
+    ]:
+        monkeypatch.setattr(
+            farm, name, lambda *a, **kw: pytest.fail("unexpected side effect")
+        )
+    assert farm.main() == 0
+    assert capsys.readouterr().out.strip().splitlines()[1:] == ["30"]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--reset", "--preview"],
+        ["--only", "1", "--reset"],
+        ["--only-errors", "--reset"],
+        ["--only", "0"],
+        ["--only", "-3"],
+        ["--only-errors", "--retry-done"],
+    ],
+)
+def test_unsafe_selection_rejected_before_setup(monkeypatch, flags):
+    monkeypatch.setattr(sys, "argv", ["farm", *flags])
+    monkeypatch.setattr(
+        farm, "setup_logging", lambda **kw: pytest.fail("unexpected setup")
+    )
+    with pytest.raises(SystemExit) as exc:
+        farm.main()
+    assert exc.value.code == 2
+
+
+def test_only_never_adds_games_to_resume(monkeypatch):
+    monkeypatch.setattr(
+        farm, "_apply_resume_filter", lambda ids, **kw: [20, 10]
+    )
+    args = farm._build_parser().parse_args(["--only", "30", "--only", "10"])
+    assert farm._queue([10, 20, 30], args) == [10]

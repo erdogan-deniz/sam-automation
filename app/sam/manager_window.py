@@ -312,34 +312,31 @@ def _list_rows(game_window) -> list:
     return rows
 
 
+def _row_label(row) -> tuple[str, str]:
+    kids = row.children()
+    return row.window_text(), kids[1].window_text() if len(kids) > 1 else ""
+
+
 def _read_table(game_window) -> list[tuple[str, str]]:
     """(название, описание) каждой строки списка — один проход по окну."""
     table = []
     for row in _list_rows(game_window):
         try:
-            kids = row.children()
-            desc = kids[1].window_text() if len(kids) > 1 else ""
-            table.append((row.window_text(), desc))
+            table.append(_row_label(row))
         except Exception:
             table.append(("", ""))
     return table
 
 
-def _find_row_index(
+def _matching_rows(
     table: list[tuple[str, str]], names: set[str], descs: set[str]
-) -> int | None:
-    """Номер строки с этим названием (и описанием, если оно известно).
-
-    Название в окне SAM зависит от языка, поэтому сверяемся со всеми языками;
-    описание отделяет достижения с одинаковым названием.
-    """
-    for index, (name, desc) in enumerate(table):
-        if name not in names:
-            continue
-        if descs and desc and desc not in descs:
-            continue
-        return index
-    return None
+) -> list[int]:
+    """Все подходящие строки. При совпадении нескольких нельзя выбирать первую."""
+    return [
+        i
+        for i, (name, desc) in enumerate(table)
+        if name in names and (not descs or not desc or desc in descs)
+    ]
 
 
 def _count_locked(game_window) -> int | None:
@@ -359,17 +356,17 @@ def _count_locked(game_window) -> int | None:
         return None  # неполный подсчёт хуже, чем никакого
 
 
-def _uncheck_rows(game_window, skip: dict[int, str]) -> bool:
+def _uncheck_rows(game_window, skip: dict[int, tuple[str, str]]) -> bool:
     """Снимает галочки со строк по номерам (после Unlock All отмечены все).
 
     Порядок строк при обновлении списка не меняется, поэтому номера
-    запоминаются один раз; название сверяется, чтобы не снять чужое.
+    запоминаются один раз; название и описание сверяются, чтобы не снять чужое.
     """
     rows = _list_rows(game_window)
-    for index, name in skip.items():
+    for index, label in skip.items():
         try:
             row = rows[index]
-            if row.window_text() != name:
+            if _row_label(row) != label:
                 return False
             if row.iface_toggle.CurrentToggleState == 1:
                 row.iface_toggle.Toggle()
@@ -387,30 +384,43 @@ def _next_skip(
     load_timeout: float,
     table: list[tuple[str, str]],
     steam_path: str = "",
-) -> tuple[int, str, list[tuple[str, str]]]:
-    """Можно ли продолжить после отказа SAM: (номер строки, название, таблица).
+) -> tuple[int, list[tuple[str, str]]]:
+    """Можно ли продолжить после отказа SAM: (номер строки, таблица).
 
     Продолжать нельзя, если это достижение уже пропускали (галочка не помогла),
     если лимит кругов исчерпан, если его нет в схеме или в списке окна: честная
-    ошибка лучше, чем игра, записанная как сделанная. Бросает `error`.
+    ошибка лучше, чем игра, записанная как сделанная. Сохраняет исходный отказ и причину остановки.
     """
-    if error.achievement_id in rejected or len(rejected) >= _MAX_REJECTED:
-        raise error
+
+    def stopped(reason: str) -> SAMAchievementRejected:
+        return SAMAchievementRejected(
+            game_id, error.achievement_id, f"{error.message} ({reason})"
+        )
+
+    if error.achievement_id in rejected:
+        raise stopped("повторный отказ после снятия галочки") from error
+    if len(rejected) >= _MAX_REJECTED:
+        raise stopped(f"достигнут предел пропусков {_MAX_REJECTED}") from error
     names, descs = _labels_for(game_id, error.achievement_id, steam_path)
     if not names:
-        raise error
+        raise stopped("в схеме нет названия достижения") from error
     # SAM после отказа обновляет список: ждём, пока он загрузится заново
     time.sleep(_REJECT_REFRESH_WAIT)
     skip_reason, _ = _check_game_status(
         game_window, timeout=max(load_timeout, _REFRESH_RECHECK_TIMEOUT)
     )
     if skip_reason:
-        raise error
+        raise stopped(f"список не обновился ({skip_reason})") from error
     table = table or _read_table(game_window)
-    index = _find_row_index(table, names, descs)
-    if index is None:
-        raise error
-    return index, table[index][0], table
+    matches = _matching_rows(table, names, descs)
+    if not matches:
+        raise stopped("в окне SAM нет подходящей строки") from error
+    if len(matches) > 1:
+        raise stopped(
+            f"неоднозначное совпадение, строк {len(matches)}"
+        ) from error
+    index = matches[0]
+    return index, table
 
 
 def _stored_across_rounds(
@@ -559,7 +569,9 @@ def process_game(
     pid = game_window.process_id()
     wr = game_window.rectangle()
     rejected: list[str] = []  # SAM не смог выставить: пропускаем, не копим
-    skip: dict[int, str] = {}  # номер строки → название: с них снимаем галочку
+    skip: dict[
+        int, tuple[str, str]
+    ] = {}  # номер строки → название и описание: с них снимаем галочку
     table: list[tuple[str, str]] = []  # (название, описание), читается раз
     locked_after_first: int | None = None
     while True:
@@ -590,7 +602,7 @@ def process_game(
             stored = _await_stored(pid, game_id)
             break
         except SAMAchievementRejected as e:
-            index, name, table = _next_skip(
+            index, table = _next_skip(
                 game_window,
                 game_id,
                 e,
@@ -603,7 +615,7 @@ def process_game(
                 # Список уже обновлён: отсюда считаем, сколько откроется
                 locked_after_first = _count_locked(game_window)
             rejected.append(e.achievement_id)
-            skip[index] = name
+            skip[index] = table[index]
             log.warning(
                 "SAM не выставил %s — снимаю галочку и сохраняю остальные (%d)",
                 e.achievement_id,

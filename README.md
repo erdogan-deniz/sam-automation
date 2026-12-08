@@ -133,11 +133,23 @@ python scripts/scan_library.py
 # 2. Unlock (resumes automatically if previously interrupted)
 python scripts/achievements/farm_achievements.py
 
-#    --retry-errors    retry errors, retaining each entry until a new outcome is saved
+#    --retry-errors    include errors alongside pending games
+#    --only-errors     restrict the queue to previous errors
+#    --only APPID      narrow the queue to selected IDs (repeatable)
+#    --preview         print the local queue without launching Steam or SAM
 #    --reset           wipe all progress and start over
 #    --retry-without   re-check ONLY games SAM marked "no achievements" (without.txt)
 #    --retry-done      re-run ONLY already-unlocked games (unlocked.txt),
 #                      e.g. after new achievements were added to them
+```
+
+For a targeted retry, inspect the queue first. Replace the example IDs with
+your own. Remove `--preview` to run the same filters against current progress.
+Configured exclusions still apply. A global reset cannot be combined with a
+preview or a targeted selection.
+
+```bash
+python scripts/achievements/farm_achievements.py --only-errors --only 10 --only 20 --preview
 ```
 
 Scanning keeps previously recorded IDs by default. Run
