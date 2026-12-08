@@ -261,6 +261,13 @@ All three stop honestly rather than pretending to finish: `add_free_content.py` 
 `fill_wishlist.py` backs off on Steam's rate limit and stops after five
 consecutive throttles. None report success when they stopped early.
 
+Long store checks for free content and wishlist additions save each verified
+batch in `data/store-us-en-v1.sqlite3`. After interruption, rerun the same
+command. It reuses public store results for up to 30 hours, matches them by
+App ID and clears completed entries. An incomplete reply stops discovery
+before replacing candidates. Wishlist removal always checks the store afresh
+unless you explicitly use a saved candidate list.
+
 ### Concurrent runs and recovery
 
 Copies of this version share locks under %USERPROFILE%/AppData/Local/sam-automation/locks.

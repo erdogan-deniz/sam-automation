@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 
 from app.steam.steam_api import _TransientNetworkError
@@ -11,7 +14,10 @@ _REAL_FETCH_STORE_FLAGS = discovery.fetch_store_flags
 
 
 @pytest.fixture(autouse=True)
-def _no_free_check(monkeypatch):  # type: ignore[no-untyped-def]
+def _no_free_check(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        discovery.store_progress, "_PATH", tmp_path / "progress.db"
+    )
     # Проверка магазина ходит в Steam — в тестах discover_candidates по
     # умолчанию нет ни бесплатного, ни не вышедшего; свои тесты подменяют сами.
     monkeypatch.setattr(
@@ -202,15 +208,17 @@ def test_fetch_store_flags_batches_and_collects(monkeypatch) -> None:
 
     def fake_api_get(url: str) -> dict:
         urls.append(url)
+        ids = _requested(url)
         return {
             "response": {
                 "store_items": [
-                    {"appid": 2, "is_free": True},
-                    {"appid": 3},
-                    {"appid": 450, "is_free": True},
-                    {"appid": 7, "is_free": False},
-                    {"appid": 8, "is_coming_soon": True},
-                    {"appid": 9, "release": {"is_coming_soon": True}},
+                    {
+                        "appid": gid,
+                        "is_free": gid in {2, 450},
+                        "is_coming_soon": gid == 8,
+                        "release": {"is_coming_soon": gid == 9},
+                    }
+                    for gid in ids
                 ]
             }
         }
@@ -262,7 +270,7 @@ def test_fetch_store_flags_sends_country_code(monkeypatch) -> None:
 
     def fake_api_get(url: str) -> dict:
         urls.append(url)
-        return {"response": {"store_items": []}}
+        return {"response": {"store_items": [{"appid": 1}]}}
 
     monkeypatch.setattr(discovery, "_api_get", fake_api_get)
     _REAL_FETCH_STORE_FLAGS([1])
@@ -540,6 +548,7 @@ def test_missing_or_failed_store_items_are_not_candidates(monkeypatch):
             "response": {
                 "store_items": [
                     {"appid": 1, "is_free": True},
+                    {"id": 2, "appid": 0, "success": 15},
                     {"appid": 3, "success": 15},
                     {"appid": 4, "success": 1},
                 ]
@@ -547,3 +556,84 @@ def test_missing_or_failed_store_items_are_not_candidates(monkeypatch):
         },
     )
     assert discovery.discover_candidates(api_key="key", steam_id="1") == [4]
+
+
+def _requested(url):
+    payload = json.loads(parse_qs(urlsplit(url).query)["input_json"][0])
+    return [item["appid"] for item in payload["ids"]]
+
+
+def test_resume_by_id_after_interruption_and_clear_after_success(monkeypatch):
+    monkeypatch.setattr(discovery, "_ITEMS_BATCH", 2)
+    calls = []
+
+    def fetch(url):
+        ids = _requested(url)
+        calls.append(ids)
+        if len(calls) == 2:
+            raise RuntimeError("offline")
+        return {
+            "response": {
+                "store_items": [
+                    {
+                        "appid": gid,
+                        "is_free": gid == 1,
+                        "release": {"is_coming_soon": gid == 2},
+                        "related_items": {"parent_appid": 4},
+                    }
+                    for gid in ids
+                ]
+            }
+        }
+
+    monkeypatch.setattr(discovery, "_get_items", fetch)
+    with pytest.raises(RuntimeError, match="offline"):
+        _REAL_FETCH_STORE_FLAGS([1, 2, 3])
+    flags = _REAL_FETCH_STORE_FLAGS([4, 2, 1, 3])
+    assert calls == [[1, 2], [3], [4, 3]]
+    assert flags.free == {1} and flags.coming_soon == {2}
+    assert flags.parents == dict.fromkeys([1, 2, 3, 4], 4)
+    _REAL_FETCH_STORE_FLAGS([1, 2, 3])
+    assert calls[-2:] == [[1, 2], [3]]
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [],
+        [{"appid": 1}],
+        [{"appid": 1}, {"appid": 1}],
+        [{"appid": 1}, {"appid": 9}],
+        [{"appid": 1}, {"appid": 2, "success": 2}],
+    ],
+)
+def test_incomplete_store_reply_aborts(monkeypatch, items):
+    monkeypatch.setattr(
+        discovery,
+        "_get_items",
+        lambda url: {"response": {"store_items": items}},
+    )
+    with pytest.raises(RuntimeError):
+        _REAL_FETCH_STORE_FLAGS([1, 2])
+
+
+def test_stale_entries_and_removal_require_fresh_requests(monkeypatch):
+    monkeypatch.setattr(discovery, "_ITEMS_BATCH", 1)
+    progress = discovery.store_progress
+    with progress.progress(True) as db:
+        progress.save(db, {1: progress.Item(True, True, False, 0)})
+    calls = []
+
+    def fetch(url):
+        gid = _requested(url)[0]
+        calls.append(gid)
+        return {"response": {"store_items": [{"appid": gid}]}}
+
+    monkeypatch.setattr(discovery, "_get_items", fetch)
+    assert not _REAL_FETCH_STORE_FLAGS([1, 2], resume=False).free
+    now = progress.time.time()
+    monkeypatch.setattr(
+        progress.time, "time", lambda: now + progress._MAX_AGE + 1
+    )
+    assert not _REAL_FETCH_STORE_FLAGS([1, 2]).free
+    assert calls == [1, 2, 1, 2]
