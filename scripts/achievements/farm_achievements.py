@@ -257,6 +257,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Перепрогнать ТОЛЬКО уже разблокированные игры "
         "(unlocked.txt) — напр. если в них добавили новые достижения",
     )
+    parser.add_argument(
+        "--only",
+        action="append",
+        type=int,
+        metavar="APPID",
+        help="Ограничить очередь указанными ID. Флаг можно повторять",
+    )
+    parser.add_argument(
+        "--only-errors",
+        action="store_true",
+        help="Взять только игры из error.txt",
+    )
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="Показать локальную очередь без входа в Steam, запуска SAM и записи прогресса",
+    )
     return parser
 
 
@@ -407,10 +424,53 @@ def _teardown_picker(proc) -> None:
         log.exception("teardown: сбой kill_all_sam_games")
 
 
+def _queue(game_ids: list[int], args: argparse.Namespace) -> list[int]:
+    """Одинаковый отбор для предпросмотра и запуска после исключений из конфига."""
+    retry_subset = args.retry_without or args.retry_done
+    if args.only_errors:
+        errors = load_error_ids()
+        game_ids = [gid for gid in game_ids if gid in errors]
+    elif retry_subset and not args.reset:
+        # Перепроверка заранее обработанного среза (without/done): берём только
+        # его, обычный resume-фильтр (он бы их как раз исключил) не применяем.
+        game_ids = _select_retry_subset(game_ids, args)
+    else:
+        if retry_subset:  # значит и --reset — избыточно
+            log.warning(
+                "--retry-without/--retry-done игнорируются: --reset и так "
+                "гонит всю библиотеку заново"
+            )
+        game_ids = _apply_resume_filter(
+            game_ids, retry_errors=args.retry_errors
+        )
+
+    if args.only:
+        selected = set(args.only)
+        game_ids = [gid for gid in game_ids if gid in selected]
+    return game_ids
+
+
 def main() -> int:
     """Точка входа: запускает цикл разблокировки достижений."""
     print()
-    args = _build_parser().parse_args(casefold_options(sys.argv[1:]))
+    parser = _build_parser()
+    args = parser.parse_args(casefold_options(sys.argv[1:]))
+    if args.only and any(gid <= 0 for gid in args.only):
+        parser.error("--only требует положительный App ID")
+    if args.reset and (args.only or args.only_errors or args.preview):
+        parser.error(
+            "--reset сбрасывает весь прогресс и несовместим с выборкой или предпросмотром"
+        )
+    if args.only_errors and (
+        args.retry_errors or args.retry_done or args.retry_without
+    ):
+        parser.error("--only-errors нельзя сочетать с --retry-*")
+    if args.preview:
+        ids = _queue(load_game_ids(load_config()), args)
+        print(f"В локальной очереди {len(ids)} игр")
+        for gid in ids:
+            print(gid)
+        return 0
     setup_logging(
         name="farm_achievements",
         category="achievements/farm_achievements",
@@ -467,21 +527,10 @@ def main() -> int:
         log.info("Список игр пуст (все исключены конфигом?)")
         sys.exit(0)
 
-    retry_subset = args.retry_without or args.retry_done
-    if retry_subset and not args.reset:
-        # Перепроверка заранее обработанного среза (without/done): берём только
-        # его, обычный resume-фильтр (он бы их как раз исключил) не применяем.
-        game_ids = _select_retry_subset(game_ids, args)
-    else:
-        if retry_subset:  # значит и --reset — избыточно
-            log.warning(
-                "--retry-without/--retry-done игнорируются: --reset и так "
-                "гонит всю библиотеку заново"
-            )
-        game_ids = _apply_resume_filter(
-            game_ids, retry_errors=args.retry_errors
-        )
-
+    game_ids = _queue(game_ids, args)
+    if not game_ids and (args.only or args.only_errors):
+        log.info("В выбранной очереди нет игр.")
+        return 0
     if not game_ids:
         done = len(load_done_ids())
         no_ach = len(load_no_achievements_ids())

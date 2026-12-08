@@ -226,7 +226,7 @@ def test_rejection_with_unknown_labels_stays_error(monkeypatch):
     run = _Run(monkeypatch, rows, {2: [_rejected("ACH_X")]})
     run.labels(monkeypatch, {})
 
-    with pytest.raises(SAMAchievementRejected, match="ACH_X"):
+    with pytest.raises(SAMAchievementRejected, match="ACH_X.*схеме"):
         run.go()
     assert run.clicks == 2
     assert rows[0].iface_toggle.toggles == 0
@@ -240,7 +240,7 @@ def test_rejection_with_label_missing_in_list_stays_error(monkeypatch):
     )
     run.labels(monkeypatch, {"ACH_X": ({"Нет такой"}, {"-"})})
 
-    with pytest.raises(SAMAchievementRejected):
+    with pytest.raises(SAMAchievementRejected, match="нет подходящей строки"):
         run.go()
     assert run.clicks == 2
 
@@ -254,7 +254,7 @@ def test_same_achievement_rejected_again_stays_error(monkeypatch):
     )
     run.labels(monkeypatch, {"ACH_ONE": ({"One"}, {"d1"})})
 
-    with pytest.raises(SAMAchievementRejected):
+    with pytest.raises(SAMAchievementRejected, match="повторный отказ"):
         run.go()
     assert run.clicks == 4
 
@@ -277,7 +277,7 @@ def test_rejection_limit_stops_the_loop(monkeypatch):
         {f"ACH_{n}": ({n}, {n.lower()}) for n in ("A", "B", "C")},
     )
 
-    with pytest.raises(SAMAchievementRejected):
+    with pytest.raises(SAMAchievementRejected, match="предел пропусков"):
         run.go()
     assert run.clicks == 6  # третий отказ уже не повторяется
 
@@ -315,3 +315,19 @@ def test_rejected_game_counts_what_the_list_shows(monkeypatch):
 
     assert result.rejected == ["ACH_BAD"]
     assert result.newly_unlocked == 2  # Two и Three, а не «1» из окна SAM
+
+
+def test_ambiguous_row_stops_before_toggle(monkeypatch):
+    rows = [_Row("Same", "desc"), _Row("Same", "desc")]
+    run = _Run(monkeypatch, rows, {2: [_rejected("ACH_X")]})
+    run.labels(monkeypatch, {"ACH_X": ({"Same"}, {"desc"})})
+    with pytest.raises(SAMAchievementRejected, match="неоднозначное"):
+        run.go()
+    assert all(row.iface_toggle.toggles == 0 for row in rows)
+
+
+def test_changed_description_blocks_toggle(monkeypatch):
+    row = _Row("Same", "other")
+    monkeypatch.setattr(mw, "_list_rows", lambda window: [row])
+    assert not mw._uncheck_rows(None, {0: ("Same", "original")})
+    assert row.iface_toggle.toggles == 0
