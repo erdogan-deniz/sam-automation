@@ -21,6 +21,7 @@ from .jwt import (
     _load_refresh_token,
     _save_jwt_refresh,
 )
+from .protocol import register_auth_messages
 from .totp import _compute_steam_totp
 
 log = logging.getLogger("sam_automation")
@@ -127,6 +128,8 @@ def _jwt_web_cookies(
     try:
         from steam.client import SteamClient
         from steam.enums import EResult
+
+        register_auth_messages()
     except ImportError:
         log.warning("IAuthService: steam библиотека недоступна")
         return None

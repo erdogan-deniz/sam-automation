@@ -13,6 +13,7 @@ from ._constants import (
     _JWT_REFRESH_FILE,
 )
 from .protected import ProtectionError, load_secret, save_secret
+from .protocol import register_auth_messages
 
 log = logging.getLogger("sam_automation")
 
@@ -91,6 +92,8 @@ def _jwt_from_refresh_token(path: Path = _JWT_REFRESH_FILE) -> dict | None:
         import gevent
         from steam.client import SteamClient
         from steam.enums import EResult
+
+        register_auth_messages()
 
         client = SteamClient()
         try:

@@ -20,15 +20,27 @@ Progress is saved after every game — if interrupted, re-running resumes from w
 - Windows 10 / 11
 - Python 3.12
 - Steam (must be running and logged in)
-- `SAM.Game.exe` — downloaded automatically from GitHub on first run
+- SAM.Game.exe is downloaded from the official GitHub release on first run.
+  The installer checks the release SHA-256 and package contents before replacing
+  files. It records the version last and recovers interrupted updates on startup.
+  If recovery is blocked, close SAM and retry. Keep .sam-rollback.json until
+  recovery finishes. Manual installations without a hash manifest are checked
+  for the three required binaries only.
 
 ## Installation
 
-```bash
+Use PowerShell in the extracted source folder, or clone the repository first.
+Skip the first two lines if you already have the source.
+
+```powershell
 git clone https://github.com/erdogan-deniz/sam-automation.git
 cd sam-automation
-pip install -r requirements.txt
-cp config.example.yaml config.yaml
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pip check
+if (!(Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
 ```
 
 Edit `config.yaml` and fill in the required fields:
@@ -37,6 +49,17 @@ Edit `config.yaml` and fill in the required fields:
 steam_api_key: "YOUR_API_KEY"
 steam_id:      "YOUR_STEAM_ID"
 ```
+
+## Upgrading to 1.21.0
+
+Stop older runs and back up config.yaml and data before switching versions.
+Install the updated requirements in the environment you will use. Keep the
+existing config and progress files. Rebuild any saved wishlist cleanup list
+with a dry run before using --remove --saved.
+
+Windows encrypts existing session files on first use. Returning to an older
+version or changing Windows accounts may require signing in again. See
+[Security](SECURITY.md) and the [changelog](CHANGELOG.md).
 
 ## Usage
 
@@ -51,7 +74,7 @@ python scripts/scan_library.py
 # 2. Unlock (resumes automatically if previously interrupted)
 python scripts/achievements/farm_achievements.py
 
-#    --retry-errors    retry games that errored out (clears error.txt)
+#    --retry-errors    retry errors, retaining each entry until a new outcome is saved
 #    --reset           wipe all progress and start over
 #    --retry-without   re-check ONLY games SAM marked "no achievements" (without.txt)
 #    --retry-done      re-run ONLY already-unlocked games (unlocked.txt),
@@ -97,7 +120,7 @@ python scripts/library/add_free_content.py --add --dlc  # only free DLC for your
 #                    scanning the catalog again (no type flags)
 #    --list          show current candidates and exit
 #    --reset         wipe resume state
-#    --retry-errors  retry transient failures (clears error.txt)
+#    --retry-errors  retry transient failures, retaining unresolved IDs
 #    --limit N       cap how many are added per run
 
 # Add every demo to your library (same CM mechanism, separate from add_free_content.py)
@@ -106,7 +129,7 @@ python scripts/library/add_demos.py --add     # actually add
 
 #    --list          show current candidates and exit
 #    --reset         wipe resume state
-#    --retry-errors  retry transient failures (clears error.txt)
+#    --retry-errors  retry transient failures, retaining unresolved IDs
 #    --limit N       cap how many are added per run
 
 # Add paid, released Steam content to your wishlist (IWishlistService/AddToWishlist);
@@ -119,13 +142,14 @@ python scripts/library/fill_wishlist.py --add   # actually add
 #                    no demos (demos go to the library via add_demos.py)
 #    --list          show current candidates and exit
 #    --reset         wipe resume state
-#    --retry-errors  retry transient failures (clears error.txt)
+#    --retry-errors  retry transient failures, retaining unresolved IDs
 #    --limit N       cap how many are added per run
 #    --interval SEC  pause between adds (default 1.0; 0 = full speed)
 
 # Remove free and unreleased items from the wishlist (IWishlistService/RemoveFromWishlist)
 python scripts/library/clean_wishlist.py           # dry-run: how many to remove
 python scripts/library/clean_wishlist.py --remove  # actually remove
+# --remove --saved requires a candidate list for this Steam ID. Regenerate legacy lists with a dry run.
 
 #    --free --unreleased  only this reason, flags combine (default: both)
 #    --list               show current removal candidates and exit
@@ -136,12 +160,18 @@ python scripts/library/clean_wishlist.py --remove  # actually remove
 # ajaxgrindintogoo). Never touches booster packs or cards of unfinished badges.
 python scripts/library/sell_inventory.py          # dry-run: plan and totals
 python scripts/library/sell_inventory.py --list   # one line per item
+python scripts/library/sell_inventory.py --sync-preview  # compare local records with Steam
+python scripts/library/sell_inventory.py --sync          # update the local journal only
 python scripts/library/sell_inventory.py --sell   # list the lots (confirm them in Steam Guard)
 python scripts/library/sell_inventory.py --grind  # grind into gems (irreversible)
+# Only known cards, backgrounds and emoticons with valid market data qualify.
+# After an interrupted or ambiguous request, check the inventory, listings and
+# confirmations in Steam. With all runs stopped, remove only reconciled asset IDs
+# from data/games/ids/inventory_sale/uncertain.txt. Even --reset preserves this file.
 
 #    --limit N       cap how many operations run (sells and grinds together)
 #    --interval SEC  pause between operations (default 3.0)
-#    --reset         forget what was done (e.g. after cancelling lots)
+#    --reset         reset working lists, keeping sold and uncertain IDs
 ```
 
 All three stop honestly rather than pretending to finish: `add_free_content.py` and
@@ -149,22 +179,39 @@ All three stop honestly rather than pretending to finish: `add_free_content.py` 
 `fill_wishlist.py` backs off on Steam's rate limit and stops after five
 consecutive throttles. None report success when they stopped early.
 
+### Concurrent runs and recovery
+
+Copies of this version share locks under %USERPROFILE%/AppData/Local/sam-automation/locks.
+Achievements, playtime and cards share the SAM lock. Adding and removing wishlist
+items share a second lock. Free games and demos share a third. Inventory runs
+have their own lock. Older copies do not honor these locks.
+
+Each confirmed wishlist change is saved immediately in added.pending beside
+added.txt. Readers include pending changes immediately. The sorted list is updated
+every 256 changes and at the end of a run. Keep both files in backups. After an
+interruption, leave the journal in place for automatic recovery.
+
 ### Checking the records against Steam (CLI)
 
-The library scripts record what they added in `added.txt`. `verify_state.py`
-checks those records against the account itself: every App ID in the free-games
-and demos `added.txt` must be owned, every one in the wishlist `added.txt` must
-be on the wishlist. A mismatch usually means a run was killed before Steam's
-answer was saved. Read-only: it changes nothing in Steam or in `data/`, and needs
-neither SAM nor the run lock.
+Steam's games list can omit owned demos and free content. The default check
+reports those entries as unconfirmed. Use --licenses to check them against
+Steam package licenses and the local appcache/packageinfo.vdf as well. This
+option uses a saved Steam client session for the configured account. It never
+prompts for a password. Neither mode adds or removes content.
+
+The report counts historical wishlist entries still on the list, missing
+entries already in your library, and entries found in neither source.
+Ownership alone cannot tell you why an item left the wishlist.
 
 ```bash
 python scripts/verify/verify_state.py
-
-# exit 0  everything matches
-# exit 1  mismatches found — listed in the log
-# exit 2  no mismatches, but some checks could not run (Steam API error) — retry later
+python scripts/verify/verify_state.py --licenses
 ```
+
+- Exit 0 means all recorded additions were confirmed.
+- Exit 1 means a historical wishlist entry is absent and ownership could
+  not be confirmed. This takes precedence if another check was incomplete.
+- Exit 2 means a check failed or some licenses remain unconfirmed.
 
 ## Configuration (`config.yaml`)
 
@@ -174,7 +221,7 @@ python scripts/verify/verify_state.py
 | `steam_id` | *(required)* | Steam ID, vanity name, or full profile URL |
 | `sam_game_exe_path` | `./external/SAM/SAM.Game.exe` | Path to SAM.Game.exe; downloaded automatically if missing |
 | `steam_path` | *(auto)* | Steam installation directory; auto-detected from the registry if omitted |
-| `exclude_ids` | — | List of App IDs to skip (DLC, tools, demos) |
+| `exclude_ids` | — | App IDs to skip for achievements, playtime and card farming |
 | `game_ids_file` | — | Path to a text file with App IDs (one per line); merged (union) on top of `game_ids`, and suppresses the `scan_library.py` list (`all.txt`) |
 | `game_ids` | — | Explicit list of App IDs; suppresses the `scan_library.py` list (`all.txt`), but is merged (union, deduped) with `game_ids_file` rather than overriding it |
 | `launch_delay` | `3` | Seconds to wait after launching SAM.Picker.exe |
@@ -231,7 +278,7 @@ sam-automation/
 │   ├── id_file.py          # Text file ID list helpers
 │   ├── logging_setup.py    # File + console logging
 │   ├── notify.py           # Local toast + Telegram notifications
-│   ├── run_lock.py         # Single-instance run lock (data/.sam_run.lock)
+│   ├── run_lock.py         # Per-user locks shared across project copies
 │   ├── safety.py           # Consecutive-error tracker
 │   ├── unlock_result.py    # Achievement unlock result type
 │   └── validator.py        # Pre-run config/param validation
@@ -311,7 +358,7 @@ and **Wishlist** (`data/games/ids/wishlist/`) share the same four-file layout:
 | `candidates.txt` | Discovered App IDs still to process (minus owned/already-added) |
 | `added.txt` | Successfully added |
 | `refused.txt` | Steam refused permanently (delisted, already owned, not free) — never retried |
-| `error.txt` | Transient failures; cleared and retried with `--retry-errors` |
+| `error.txt` | Transient failures eligible for `--retry-errors` |
 
 For free content and demos, Steam grants a batch in order and cuts it short at
 its license quota while still answering `OK`. An App ID counts as refused only
@@ -328,19 +375,32 @@ The wishlist keeps candidates of each type selection apart, e.g.
 `candidates_games.txt` for `--games` or `candidates_games_software.txt`.
 
 **Wishlist cleanup** (`data/games/ids/wishlist_clean/`) keeps `candidates.txt`
-(what to remove, rewritten every run) and `removed.txt`. A removed App ID is
+(remaining items from the latest search) and `removed.txt` (history). A removed App ID is
 also dropped from the wishlist `added.txt`, so an unreleased game comes back as
 a candidate once it is out.
 
-**Inventory sale** (`data/games/ids/inventory_sale/`) keys files by asset id:
-`listed.txt` (lot placed), `pending.txt` (lot placed, waiting for your
-confirmation in Steam Guard — not sold yet), `ground.txt` (turned into gems) and
-`refused.txt` (Steam said no, never retried). Errors are not recorded; the item
-is tried again on the next run. Items with a buy order are sold at the
-highest bid; items nobody bids on are listed at the lowest asking price and left
-hanging. Either way, an item whose gems are worth more is ground instead. Steam allows at most 250 lots waiting for
-confirmation: the run stops at that ceiling, you confirm the batch in Steam
-Guard, then run `--sell` again.
+**Inventory sale** keeps asset IDs in `data/games/ids/inventory_sale/`.
+Run `--sync-preview` or `--sync` separately with a saved Steam Community login.
+Both commands read the account's active listings and sale history. Only
+`--sync` updates local files. Run it again after confirming or selling lots.
+
+- `pending.txt` tracks submissions awaiting confirmation. Matching active
+  lots move to `listed.txt`. A matching sale moves the ID to `sold.txt`.
+- Unmatched IDs keep their previous status. Exit 2 means some still need
+  manual review. Exit 1 indicates a failed check. Retry after interruption.
+- `ground.txt` tracks items converted to gems and `refused.txt` tracks
+  refusals. Both `sold.txt` and `uncertain.txt` survive `--reset`.
+
+The planner checks the minimum fee against the first page of active listings.
+If the sample cannot establish a minimum, it warns and uses 83 kopecks per
+component for RUB. Conflicting rates stop the run. Check Steam's final quote.
+
+An item stays out of automatic sale and grinding when a bid has no asking
+price for comparison, or when its net proceeds are at most half the net
+asking price and the gap is at least ₽50. Use `--list` to review these items.
+For other items the planner compares the best bid (or lowest ask without a
+bid) with the value of gems. It checks market quotes again before acting on
+a marketable item and skips changed quotes until the next run.
 
 **Playtime boosting** drives off `all.txt` (the whole library). Games the Steam
 API reports playtime for are gated on the **actual** `playtime_forever`: those at
