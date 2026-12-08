@@ -644,3 +644,8 @@ def test_retry_keeps_overlapping_errors_and_new_games(monkeypatch):
     assert farm._apply_resume_filter(ids, retry_errors=True) == [2, 3, 4]
     args = farm._build_parser().parse_args(["--retry-errors", "--retry-done"])
     assert farm._select_retry_subset(ids, args) == [1, 2, 3]
+
+
+@pytest.fixture(autouse=True)
+def _local_session(monkeypatch):
+    monkeypatch.setattr(farm, "require_session", lambda *a, **kw: None)

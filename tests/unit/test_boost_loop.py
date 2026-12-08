@@ -635,3 +635,36 @@ def test_report_result_error_is_warning(monkeypatch):
     tg = _capture_report(monkeypatch)
     boost._report_result("error", boosted=0, failed=0, total=5, cfg=object())
     assert "✅" not in tg[-1] and "ошибкой" in tg[-1]
+
+
+@pytest.fixture(autouse=True)
+def _local_session(monkeypatch):
+    monkeypatch.setattr(boost, "require_session", lambda *a, **kw: None)
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_lost_account_never_writes_batch(monkeypatch, failed):
+    from app.sam.session_guard import SessionLost
+
+    calls = []
+    writes = []
+
+    def check(cfg):
+        if calls:
+            raise SessionLost("disconnected")
+        calls.append(1)
+
+    def idle(active, duration, on_failed):
+        if failed:
+            on_failed(10)
+        return [10], []
+
+    monkeypatch.setattr(boost, "require_session", check)
+    monkeypatch.setattr(
+        boost, "launch_games_staggered", lambda *a, **kw: {10: object()}
+    )
+    monkeypatch.setattr(boost, "idle_and_split_survivors", idle)
+    monkeypatch.setattr(boost, "mark_playtime_done", writes.append)
+    monkeypatch.setattr(boost, "mark_playtime_skip", writes.append)
+    assert boost._boost_loop([{"appid": 10}], _cfg()) == 1
+    assert calls and not writes

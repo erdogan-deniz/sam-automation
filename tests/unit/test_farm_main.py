@@ -319,3 +319,37 @@ def test_only_never_adds_games_to_resume(monkeypatch):
     )
     args = farm._build_parser().parse_args(["--only", "30", "--only", "10"])
     assert farm._queue([10, 20, 30], args) == [10]
+
+
+@pytest.fixture(autouse=True)
+def _local_session(monkeypatch):
+    monkeypatch.setattr(farm, "require_session", lambda *a, **kw: None)
+
+
+def test_lost_desktop_does_not_blame_game(monkeypatch):
+    calls = []
+
+    def check(cfg, *, desktop):
+        assert desktop
+        if calls:
+            raise farm.SessionLost("locked")
+        calls.append(1)
+
+    def fail(*a, **kw):
+        raise RuntimeError("UI unavailable")
+
+    monkeypatch.setattr(farm, "require_session", check)
+    monkeypatch.setattr(
+        farm, "mark_error_id", lambda gid: pytest.fail("incorrect error")
+    )
+    monkeypatch.setattr(farm, "close_game", lambda app: None)
+    results = []
+    with pytest.raises(farm.SessionLost):
+        farm._process_one_game(
+            SimpleNamespace(add_and_open_game=fail),
+            1,
+            _cfg(load_timeout=1),
+            None,
+            results,
+        )
+    assert results == []

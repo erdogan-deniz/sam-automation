@@ -39,6 +39,8 @@ module = [
     "steam.*",
     "gevent.*",
     "win32api",
+    "win32service",
+    "win32ts",
     "win32job",
     "win32crypt",
 ]
