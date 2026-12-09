@@ -73,6 +73,7 @@ def test_validator_steam_api_survives_incomplete_read(
     cfg.steam_api_key = "x"
     cfg.steam_id = "76561190000000000"
 
+    monkeypatch.setattr("time.sleep", lambda _: None)
     errs = validator._check_steam_api(cfg)
 
     assert errs  # вернул сообщение об ошибке, а не упал трейсбеком
@@ -147,6 +148,7 @@ def test_validator_survives_non_json(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg.steam_api_key = "x"
     cfg.steam_id = "76561190000000000"
 
+    monkeypatch.setattr("time.sleep", lambda _: None)
     errs = validator._check_steam_api(cfg)
 
     assert errs  # вернул сообщение, а не упал JSONDecodeError

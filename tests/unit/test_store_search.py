@@ -194,3 +194,8 @@ def test_search_page_null_fields_raise(monkeypatch):
         store_search.search_page(
             category1=998, start=0, count=100, maxprice_free=True
         )
+
+
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)

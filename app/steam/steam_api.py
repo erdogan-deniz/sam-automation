@@ -10,22 +10,15 @@ import time
 import urllib.error
 import urllib.request
 
+from .http_read import TEMPORARY, read_get, retry_after
+
 log = logging.getLogger("sam_automation")
 
 BASE_URL = "https://api.steampowered.com"
 
-# Ретрай на HTTP 429: ограниченное число попыток, чтобы 1-2 rate-limit не роняли
-# весь scan/boost-прогон, но и не крутились вечно по «злому» Retry-After.
-# Тот же бюджет попыток делят транзиентные сетевые сбои (см. ниже).
-_RATE_LIMIT_ATTEMPTS = 3  # всего попыток (1 исходная + 2 ретрая)
-_RATE_LIMIT_DELAY = 2.0  # дефолтная пауза, если Retry-After не пришёл
-_RATE_LIMIT_DELAY_CAP = 10.0  # потолок паузы (не ждём часами по заголовку)
-
-# Ретрай на транзиентный сетевой сбой (SSL-обрыв/сброс соединения — НЕ
-# HTTP-код от сервера). Живая находка 2026-07-19: одиночный SSL EOF на любой
-# из ~5 страниц GetAppList ронял всю пагинацию каталога вишлиста без единого
-# повтора. Retry-After здесь взять неоткуда (это не HTTP-ответ) — фиксированная
-# короткая пауза, в отличие от 429 (тот уважает заголовок).
+_SERVER_DELAYS = (15.0, 45.0)
+_RATE_LIMIT_ATTEMPTS = len(_SERVER_DELAYS) + 1
+_RATE_LIMIT_DELAY = 30.0
 _NETWORK_RETRY_DELAY = 2.0
 
 # GetOwnedGames изредка отдаёт game_count>0 с пустым списком games (битый/
@@ -54,30 +47,25 @@ class _TransientNetworkError(RuntimeError):
     """Транзиентный сетевой сбой (SSL/обрыв соединения) — стоит повторить."""
 
 
-def _parse_retry_after(e: urllib.error.HTTPError) -> float | None:
-    """Секунды из заголовка Retry-After (только числовой формат)."""
-    ra = e.headers.get("Retry-After") if e.headers else None
-    if ra and str(ra).strip().isdigit():
-        return float(str(ra).strip())
-    return None
-
-
-def _api_get_once(url: str) -> dict:
-    """Одна GET-попытка к Steam API.
-
-    HTTP 429 → _RateLimitError; URLError/OSError/HTTPException (SSL-обрыв,
-    сброс соединения — транспортный сбой, не ответ сервера) →
-    _TransientNetworkError. Оба ретраятся в _api_get.
-    """
+def _api_get(url: str) -> dict:
+    """Читает JSON Steam с общим бюджетом повторов для временных сбоев."""
     req = urllib.request.Request(url)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return json.loads(
+            read_get(
+                req,
+                delays=_SERVER_DELAYS,
+                rate_delay=_RATE_LIMIT_DELAY,
+                network_delay=_NETWORK_RETRY_DELAY,
+            ).decode("utf-8")
+        )
     except urllib.error.HTTPError as e:
         if e.code == 429:
             raise _RateLimitError(
-                "Steam API rate limit (429)", _parse_retry_after(e)
+                "Steam API rate limit (429)", retry_after(e)
             ) from e
+        if e.code in TEMPORARY:
+            raise _TransientNetworkError(f"Steam API HTTP {e.code}") from e
         raise RuntimeError(f"Steam API вернул {e.code}: {e.reason}") from e
     except http.client.InvalidURL as e:
         # Пробел в адресе: urllib кладёт URL целиком, с ключом, в текст
@@ -98,49 +86,6 @@ def _api_get_once(url: str) -> dict:
         # HTTP 200 с не-JSON телом (Cloudflare/капча) → JSONDecodeError/
         # UnicodeDecodeError (подклассы ValueError), не сетевой сбой.
         raise RuntimeError(f"Steam API вернул не-JSON ответ: {e}") from e
-
-
-def _api_get(url: str) -> dict:
-    """GET к Steam API с ограниченным ретраем на HTTP 429 и на транзиентные
-    сетевые сбои (SSL/обрыв соединения).
-
-    Оба класса ошибок делят один бюджет попыток (_RATE_LIMIT_ATTEMPTS).
-    Сетевой сбой ждёт фиксированную _NETWORK_RETRY_DELAY (Retry-After здесь
-    взять неоткуда, в отличие от 429). Не-JSON и прочие HTTP-коды (кроме 429)
-    — это реальный ответ сервера, не транспортный сбой, поэтому НЕ ретраятся.
-    """
-    for attempt in range(_RATE_LIMIT_ATTEMPTS):
-        try:
-            return _api_get_once(url)
-        except _RateLimitError as e:
-            if attempt == _RATE_LIMIT_ATTEMPTS - 1:
-                raise
-            wait = (
-                e.retry_after
-                if e.retry_after is not None
-                else _RATE_LIMIT_DELAY
-            )
-            wait = min(wait, _RATE_LIMIT_DELAY_CAP)
-            log.warning(
-                "Steam API 429 (попытка %d/%d) — жду %.0fс",
-                attempt + 1,
-                _RATE_LIMIT_ATTEMPTS,
-                wait,
-            )
-            time.sleep(wait)
-        except _TransientNetworkError as e:
-            if attempt == _RATE_LIMIT_ATTEMPTS - 1:
-                raise
-            log.warning(
-                "Steam API: транзиентный сетевой сбой (попытка %d/%d) — "
-                "жду %.0fс: %s",
-                attempt + 1,
-                _RATE_LIMIT_ATTEMPTS,
-                _NETWORK_RETRY_DELAY,
-                e,
-            )
-            time.sleep(_NETWORK_RETRY_DELAY)
-    raise RuntimeError("unreachable")  # для mypy: цикл всегда вернёт/кинет
 
 
 def fetch_owned_games(api_key: str, steam_id: str) -> list[dict]:

@@ -10,10 +10,6 @@
 для категории Demos. Один источник правды для сетевого хардненинга —
 будущий баг чинится в одном месте, а не в двух копиях.
 
-Ретрай на 429/сеть — свой, не через app.steam.steam_api._api_get: другой
-хост (store vs api.steampowered.com) и другая форма ответа (results_html,
-не типизированный JSON) — reuse через приватные символы неродственного
-модуля добавил бы связность без реальной экономии (~10 строк).
 """
 
 from __future__ import annotations
@@ -26,6 +22,8 @@ import time
 import urllib.error
 import urllib.request
 
+from .http_read import read_get
+
 log = logging.getLogger("sam_automation")
 
 _SEARCH_URL = "https://store.steampowered.com/search/results/"
@@ -33,10 +31,7 @@ _USER_AGENT = "Mozilla/5.0 (sam-automation)"
 
 _APPID_RE = re.compile(r'data-ds-appid="(\d+)"')
 
-# Ограниченный ретрай на 429 — не крутимся вечно на "злом" ответе витрины.
-_RETRY_ATTEMPTS = 3
-_RETRY_DELAY = 2.0
-_PAGE_DELAY = 0.5  # пауза между страницами — не долбить витрину без нужды
+_PAGE_DELAY = 2.0
 
 
 def search_page(
@@ -55,47 +50,28 @@ def search_page(
     url = f"{_SEARCH_URL}?{params}"
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
 
-    for attempt in range(_RETRY_ATTEMPTS):
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            if data.get("success", True) not in (1, True) or not isinstance(
-                data.get("results_html"), str
-            ):
-                raise RuntimeError("Некорректный ответ витрины Steam")
-            results_html = data["results_html"]
-            total_count_raw = data.get("total_count")
-            if not str(total_count_raw).isdigit():
-                raise RuntimeError(
-                    "Неизвестное число результатов витрины Steam"
-                )
-            appids = [int(m) for m in _APPID_RE.findall(results_html)]
-            return appids, int(total_count_raw)
-        except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < _RETRY_ATTEMPTS - 1:
-                log.warning(
-                    "Store search 429 (попытка %d/%d) — жду %.0fс",
-                    attempt + 1,
-                    _RETRY_ATTEMPTS,
-                    _RETRY_DELAY,
-                )
-                time.sleep(_RETRY_DELAY)
-                continue
-            log.warning("Store search вернул %s: %s", e.code, e.reason)
-            raise RuntimeError(
-                "Не удалось получить страницу витрины Steam"
-            ) from e
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-            log.warning("Store search сетевой сбой: %s", e)
-            raise RuntimeError(
-                "Не удалось получить страницу витрины Steam"
-            ) from e
-        except (ValueError, TypeError) as e:
-            log.warning("Store search вернул неожиданный ответ: %s", e)
-            raise RuntimeError(
-                "Не удалось получить страницу витрины Steam"
-            ) from e
-    return [], 0  # недостижимо (цикл всегда return'ит) — для mypy
+    try:
+        data = json.loads(read_get(req).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Ожидался объект JSON")
+        if data.get("success", True) not in (1, True) or not isinstance(
+            data.get("results_html"), str
+        ):
+            raise RuntimeError("Некорректный ответ витрины Steam")
+        results_html = data["results_html"]
+        total_count_raw = data.get("total_count")
+        if not str(total_count_raw).isdigit():
+            raise RuntimeError("Неизвестное число результатов витрины Steam")
+        appids = [int(m) for m in _APPID_RE.findall(results_html)]
+        return appids, int(str(total_count_raw))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(
+            f"Не удалось получить страницу витрины Steam (start={start}, HTTP {exc.code})"
+        ) from exc
+    except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
+        raise RuntimeError(
+            f"Не удалось получить страницу витрины Steam (start={start}, {type(exc).__name__})"
+        ) from exc
 
 
 def collect_category(
