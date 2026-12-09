@@ -19,16 +19,23 @@ from app.night_window import GRACE, deadline, parse_window, run_timed
 from app.run_lock import library_lock
 
 ROOT = Path(__file__).resolve().parents[1]
+_DEMOS = ("library/add_demos.py", "--add")
+_FREE = ("library/add_free_content.py", "--add")
+_CARDS = ("cards/farm_cards.py",)
+_PLAYTIME = ("playtime/boost_playtime.py",)
+_WISHLIST = ("library/fill_wishlist.py", "--add")
 PLANS = {
-    "night": (
-        ("library/add_demos.py", "--add"),
-        ("library/add_free_content.py", "--add"),
-        ("cards/farm_cards.py",),
-        ("playtime/boost_playtime.py",),
-        ("library/fill_wishlist.py", "--add"),
-    ),
+    "night": (_DEMOS, _FREE, _CARDS, _PLAYTIME, _WISHLIST),
     "recheck": (("achievements/farm_achievements.py", "--retry-done"),),
 }
+SHARED_PLAN = (_DEMOS, _FREE, _WISHLIST, _CARDS, _PLAYTIME)
+
+
+def step_deadline(now: float, end: float, remaining: int) -> float:
+    """Пересчитываем долю перед каждым шагом. В долю входит минута на остановку."""
+    if remaining == 1:
+        return end
+    return now + (end - now) / remaining
 
 
 @contextmanager
@@ -68,8 +75,12 @@ def check_plan(root, plan):
             raise ValueError(f"Проверьте параметры запуска {script}")
 
 
-def run(root, mode, log_dir, *, check_only=False, window=None):
-    plan = PLANS[mode]
+def run(
+    root, mode, log_dir, *, check_only=False, window=None, share_window=False
+):
+    if share_window and (mode != "night" or window is None):
+        raise ValueError("--share-window требует night и --window")
+    plan = SHARED_PLAN if share_window else PLANS[mode]
     with library_lock("night"):
         if check_only:
             check_plan(root, plan)
@@ -93,7 +104,10 @@ def run(root, mode, log_dir, *, check_only=False, window=None):
                 )
 
         record(f"START {mode}")
+        if share_window:
+            record("PLAN shared")
         result = 0
+        partial = False
         try:
             end = deadline(window, datetime.now()) if window else None
             if window and (end is None or time.time() >= end - GRACE):
@@ -105,7 +119,18 @@ def run(root, mode, log_dir, *, check_only=False, window=None):
             check_plan(root, plan)
             env = dict(os.environ, SAM_UNATTENDED="1", PYTHONIOENCODING="utf-8")
             with keep_awake():
-                for script, *flags in plan:
+                for index, (script, *flags) in enumerate(plan):
+                    step_end = end
+                    if share_window:
+                        now = time.time()
+                        step_end = step_deadline(now, end, len(plan) - index)
+                        if step_end - now <= GRACE:
+                            record("TIME LIMIT")
+                            result = 124
+                            break
+                        record(
+                            f"STEP STOP BY {datetime.fromtimestamp(step_end).isoformat()}"
+                        )
                     name = Path(script).stem
                     record(f"RUN {script}")
                     with (
@@ -113,8 +138,10 @@ def run(root, mode, log_dir, *, check_only=False, window=None):
                         (folder / f"{name}.err").open("wb") as err,
                     ):
                         args = [str(root / "scripts" / script), *flags]
-                        if end is not None:
-                            code = run_timed(args, root, env, out, err, end)
+                        if step_end is not None:
+                            code = run_timed(
+                                args, root, env, out, err, step_end
+                            )
                         else:
                             code = subprocess.run(
                                 [sys.executable, *args],
@@ -129,18 +156,31 @@ def run(root, mode, log_dir, *, check_only=False, window=None):
                     record(f"EXIT {script} {code}")
                     # Независимые шаги продолжаем, первую ошибку сохраняем.
                     if end is not None and code == 124:
+                        if (
+                            share_window
+                            and step_end < end
+                            and time.time() < end - GRACE
+                        ):
+                            record(f"STEP LIMIT {script}")
+                            partial = True
+                            continue
                         record("TIME LIMIT")
                         result = 124
                         break
                     if code in (130, 0xC000013A, -1073741510):
                         result = 130
                         break
-                    result = result or code
+                    if share_window and code == 2:
+                        partial = True
+                    else:
+                        result = result or code
         except KeyboardInterrupt:
             result = 130
         except Exception as exc:
             record(f"ERROR {type(exc).__name__}: {exc}")
             result = result or 1
+        if partial and result == 0:
+            result = 2
         record(f"END {result}")
         return result
 
@@ -158,10 +198,22 @@ def main():
         type=parse_window,
         help="Время работы по местным часам Windows, например 02:00-11:00",
     )
+    parser.add_argument(
+        "--share-window",
+        action="store_true",
+        help="Для night с --window поставить вишлист перед карточками и делить оставшееся время между шагами",
+    )
     parser.add_argument("--log-dir", type=Path, default=ROOT / "logs" / "night")
     args = parser.parse_args(casefold_options(sys.argv[1:]))
+    if args.share_window and (args.mode != "night" or not args.window):
+        parser.error("--share-window требует night и --window")
     return run(
-        ROOT, args.mode, args.log_dir, check_only=args.check, window=args.window
+        ROOT,
+        args.mode,
+        args.log_dir,
+        check_only=args.check,
+        window=args.window,
+        share_window=args.share_window,
     )
 
 

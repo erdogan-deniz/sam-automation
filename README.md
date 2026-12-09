@@ -129,6 +129,16 @@ its own hidden console. At the deadline Windows stops any processes still
 in that step's job. A time limit returns 124. Unfinished work can remain in
 the queue and later steps may not run. Check the logs before retrying.
 
+For a scheduled night with several long steps, use
+`python scripts/night_run.py night --window 02:00-11:00 --share-window`.
+This runs demos, free content, wishlist additions, cards and playtime in that
+order. Each step gets an equal share of the remaining time, including its
+last minute for cleanup. Finishing early leaves more time for later steps.
+A step that runs out of its share records 124 and the next step can start.
+The overall result is 2 for partial work, unless an error, interruption or
+the end of the full window takes precedence. Without this option the original
+order and single deadline still apply.
+
 Cards, playtime and achievements check the local Steam account at work
 boundaries. Achievements also require an accessible Windows input desktop.
 A failed check stops that command so it can be retried after sign-in. These
