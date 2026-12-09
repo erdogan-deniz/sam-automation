@@ -241,11 +241,4 @@ def run(
     except BaseException:
         log.exception("Не удалось сформировать финальный отчёт.")
 
-    return (
-        130
-        if status == "interrupted"
-        else int(
-            status == "error"
-            or bool(result.error or result.session_dead or result.stalled)
-        )
-    )
+    return result.exit_code(status)

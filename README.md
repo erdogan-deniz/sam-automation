@@ -114,6 +114,11 @@ The runner returns zero only when all steps succeed. Independent steps continue
 after a failure and the first nonzero code reaches Task Scheduler. An interrupt
 stops the plan with code 130. Cards, playtime and achievements also return a
 nonzero exit code for partial or interrupted runs when started directly.
+The demo and free content commands return 2 for deferred IDs or an early
+stop due to license limits, rate limits or repeated replies without grants.
+An explicit refusal alone is a completed decision. Errors take precedence
+over partial results. Other independent night steps can still run.
+
 Installing the project does not create or enable a schedule.
 
 For a daily time limit, pass `--window 02:00-11:00` to the night runner and
