@@ -106,6 +106,16 @@ class AddResult:
     no_grant: bool = False  # _NO_GRANT_ABORT ответов подряд без выдачи
     rate_limited: bool = False  # Steam повторил «слишком часто»
 
+    def exit_code(self, status: str) -> int:
+        """Явный отказ завершает обработку ID. Отложенные ID требуют продолжения."""
+        if status == "interrupted":
+            return 130
+        if status == "error" or self.error or self.session_dead or self.stalled:
+            return 1
+        if self.hit_cap or self.no_grant or self.rate_limited or self.deferred:
+            return 2
+        return 0
+
 
 @dataclass
 class _BatchOutcome:
