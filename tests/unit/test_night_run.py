@@ -138,3 +138,74 @@ def test_deadline_stops_queue_and_records_result(repo, monkeypatch):
     (log,) = (repo / "logs").glob("*/result.log")
     assert "TIME LIMIT" in log.read_text()
     assert not (repo / "awake").exists()
+
+
+def test_shared_window_redistributes_and_continues_after_cards(
+    repo, monkeypatch
+):
+    now = [1000.0]
+    ends = []
+    names = []
+    monkeypatch.setattr(night, "deadline", lambda *_: 10000.0)
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(night, "time", SimpleNamespace(time=lambda: now[0]))
+
+    def timed(args, root, env, out, err, end):
+        names.append(Path(args[0]).stem)
+        ends.append(end)
+        if names[-1] == "farm_cards":
+            now[0] = end
+            return 124
+        now[0] += 100
+        return 0
+
+    monkeypatch.setattr(night, "run_timed", timed)
+    assert (
+        night.run(
+            repo, "night", repo / "logs", window=(120, 660), share_window=True
+        )
+        == 2
+    )
+    assert names == [
+        "add_demos",
+        "add_free_content",
+        "fill_wishlist",
+        "farm_cards",
+        "boost_playtime",
+    ]
+    assert ends == [2800, 3325, 1200 + 8800 / 3, 5650, 10000]
+    log = next((repo / "logs").glob("*/result.log")).read_text()
+    assert "PLAN shared" in log and "STEP LIMIT cards/farm_cards.py" in log
+    assert log.strip().endswith("END 2")
+
+
+@pytest.mark.parametrize(
+    ("codes", "expected"),
+    [
+        ([0] * 5, 0),
+        ([2, 1, 0, 0, 0], 1),
+        ([0, 0, 0, 124, 124], 124),
+        ([124, 130], 130),
+    ],
+)
+def test_shared_outcomes(repo, monkeypatch, codes, expected):
+    monkeypatch.setattr(night, "deadline", lambda *_: night.time.time() + 3600)
+    pending = list(codes)
+    monkeypatch.setattr(night, "run_timed", lambda *a: pending.pop(0))
+    assert (
+        night.run(
+            repo, "night", repo / "logs", window=(120, 660), share_window=True
+        )
+        == expected
+    )
+    assert not pending
+
+
+def test_shared_requires_timed_night(repo):
+    with pytest.raises(ValueError):
+        night.run(repo, "night", repo / "logs", share_window=True)
+    with pytest.raises(ValueError):
+        night.run(
+            repo, "recheck", repo / "logs", window=(120, 660), share_window=True
+        )
