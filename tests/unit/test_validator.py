@@ -304,3 +304,8 @@ def test_validate_exits_on_invalid_api_key() -> None:
         pytest.raises(SystemExit),
     ):
         validate(cfg)
+
+
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)

@@ -129,6 +129,12 @@ boundaries. Achievements also require an accessible Windows input desktop.
 A failed check stops that command so it can be retried after sign-in. These
 checks cannot detect every brief disconnect or confirm server-side playtime.
 
+Temporary Steam errors during account checks, store search and catalog reads
+get a limited number of retries. Store search waits at least 60, 120 and 240
+seconds after successive HTTP 429 responses. If Steam requests a longer wait
+than ten minutes, the check stops. A failed account lookup is reported
+separately from local configuration errors. These retries apply only to reads.
+
 ### Achievements (CLI)
 
 ```bash

@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from app.config import Config
+from app.steam.http_read import RetryLater, read_get
 from app.steam.steam_api import redact_key
 
 log = logging.getLogger("sam_automation")
@@ -155,13 +156,19 @@ def _check_steam_api(cfg: Config) -> list[str]:
         f"?key={cfg.steam_api_key}&steamids={quote(cfg.steam_id, safe='')}"
     )
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            # urlopen only returns here on HTTP 200; non-2xx raises HTTPError
-            data = json.loads(resp.read())
-            players = data.get("response", {}).get("players", [])
-            if not players:
-                return ["Steam API key is invalid or Steam ID not found"]
-            return []
+        data = json.loads(read_get(url, timeout=10))
+        response = data.get("response") if isinstance(data, dict) else None
+        players = (
+            response.get("players") if isinstance(response, dict) else None
+        )
+        if not isinstance(players, list) or not any(
+            isinstance(p, dict) and str(p.get("steamid")) == cfg.steam_id
+            for p in players
+        ):
+            return ["Steam API key is invalid or Steam ID not found"]
+        return []
+    except RetryLater as exc:
+        return [str(exc)]
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
             return ["Steam API rate limited (HTTP 429) — try again in a moment"]
@@ -202,6 +209,8 @@ def validate(cfg: Config) -> None:
         _report_and_exit(errors)
 
     # Phase 2 — external (network only; Steam process check is each script's responsibility)
-    errors.extend(_check_steam_api(cfg))
+    errors = _check_steam_api(cfg)
     if errors:
-        _report_and_exit(errors)
+        for err in errors:
+            log.error("[STEAM API] %s", err)
+        sys.exit(1)

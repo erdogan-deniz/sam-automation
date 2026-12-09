@@ -83,7 +83,7 @@ def test_api_get_retries_on_429_then_succeeds(
     def fake_urlopen(*_a: object, **_k: object) -> _JsonResp:
         calls["n"] += 1
         if calls["n"] == 1:
-            raise _http_error_429(retry_after=2)
+            raise _http_error_429(retry_after=75)
         return _JsonResp({"ok": True})
 
     sleeps: list[float] = []
@@ -94,7 +94,7 @@ def test_api_get_retries_on_429_then_succeeds(
 
     assert result == {"ok": True}
     assert calls["n"] == 2  # первый 429, второй успех
-    assert sleeps == [2.0]  # уважил Retry-After
+    assert sleeps == [75.0]  # уважил Retry-After
 
 
 def test_api_get_429_bounded_retry_then_raises(
@@ -105,7 +105,7 @@ def test_api_get_429_bounded_retry_then_raises(
 
     def fake_urlopen(*_a: object, **_k: object) -> _JsonResp:
         calls["n"] += 1
-        raise _http_error_429(retry_after=1)
+        raise _http_error_429(retry_after=None)
 
     sleeps: list[float] = []
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
@@ -118,10 +118,10 @@ def test_api_get_429_bounded_retry_then_raises(
     assert len(sleeps) == steam_api._RATE_LIMIT_ATTEMPTS - 1
 
 
-def test_api_get_caps_excessive_retry_after(
+def test_api_get_defers_excessive_retry_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Злой Retry-After (часы) капается разумным потолком, не висим вечно."""
+    """Длинный Retry-After останавливает проверку без преждевременного повтора."""
     calls = {"n": 0}
 
     def fake_urlopen(*_a: object, **_k: object) -> _JsonResp:
@@ -134,10 +134,9 @@ def test_api_get_caps_excessive_retry_after(
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
 
-    steam_api._api_get("https://api.steampowered.com/x")
-
-    assert sleeps
-    assert sleeps[0] <= steam_api._RATE_LIMIT_DELAY_CAP
+    with pytest.raises(RuntimeError, match="отложен"):
+        steam_api._api_get("https://api.steampowered.com/x")
+    assert not sleeps and calls["n"] == 1
 
 
 def test_api_get_429_without_retry_after_uses_default(
@@ -232,18 +231,18 @@ def test_api_get_retries_on_remote_disconnected_then_succeeds(
     assert calls["n"] == 2
 
 
-def test_api_get_non_429_http_error_not_retried(
+def test_api_get_forbidden_not_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Не-429 HTTP-код — это ответ сервера, не транспортный сбой: без ретрая."""
+    """Отказ доступа не повторяется."""
     calls = {"n": 0}
 
     def fake_urlopen(*_a: object, **_k: object) -> _JsonResp:
         calls["n"] += 1
         raise urllib.error.HTTPError(
             "https://api.steampowered.com/x",
-            500,
-            "Internal Server Error",
+            403,
+            "Forbidden",
             email.message.Message(),
             None,
         )
